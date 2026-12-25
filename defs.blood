@@ -8,7 +8,7 @@ namespace industrialforegoing
 // - 71 `TBL_BLOCK` entries (70 with BlockItem + 1 block-only `infinity_backpack_block`)
 // - 11 `TBL_FLUID` + `MFLX` v1 entries (10 upstream fluids + standalone `milk`; each registers a paired `MarrowLiquidBlock` -> 82 blocks)
 // - 144 `TBL_ITEM` entries (70 block items + 10 fluid buckets + 64 standalone items; exact 1:1 with upstream `items/*.json`)
-// - 1 `TBL_ENTITY` (`industrialforegoing:infinity_nuke`, `ENT_NON_LIVING`; `trident_entity` & `launcher_projectile_entity` await `GAP-SW-01`)
+// - 3 `TBL_ENTITY` (`infinity_nuke` `ENT_NON_LIVING`, `trident_entity` & `launcher_projectile_entity` `ENT_BASE_THROWN_WEAPON`)
 // - 1 `TBL_DAMAGE_TYPE` (`industrialforegoing:mob_slaughter`)
 // - 3 `TBL_SOUND` events (`nuke_arming`, `nuke_charging`, `nuke_explosion`, clean-room MIT/CC0)
 // - 1 `TBL_KEYBIND` (`industrialforegoing:open_backpack`, unbound by default)
@@ -187,15 +187,34 @@ priv fn add_infinity_item(
         | (if no_nest { content.ITEM_NO_CONTAINER_NEST } else { 0u32 })
     let idef: content.ItemDef = mk_item(1u16, content.RARITY_EPIC, cat, dmg, spd, mine_spd, 4u8, 15u16, 0x7FFF_FFFF_FFFF_FFFFu64, fl)
     b.add_item_in_tab(IF_NS, path, idef, IF_NS, "tool")
-    // 4-byte LE `industrialforegoing:bar` (0..=1000 permille) renders cleanly on `snap-a9c13590`
-    // while canonical 9-byte `marrow:energy` is also written for cross-mod interop (see GAP-BG2 0-ABI note).
+    // Primary MITD bar: tier-bracket FE progress (0..=1000 permille; canonical 9-byte marrow:energy is also stored).
     let _: bool = b.set_item_bar(
         IF_NS, path, COMP_KEY_IF_BAR, "", 1000u32,
         content.BAR_VIS_ALWAYS, content.BAR_COLOR_FIXED_RGB, bar_rgb, content.BAR_FLAG_ROUND_WIDTH,
     )
+    // Secondary MITD v2 stacked bar: stored biofuel (0..=1000 permille), shown when non-empty.
+    let _: bool = b.set_item_secondary_bar_def(IF_NS, path, content.ItemBarDef {
+        value_key: COMP_KEY_IF_FUEL_BAR,
+        max_key: "",
+        color_key: "",
+        default_max: 1000u64,
+        vis_mode: content.BAR_VIS_NON_EMPTY,
+        color_mode: content.BAR_COLOR_FIXED_RGB,
+        fixed_rgb: 0x9B30_FFu32,
+        flags: content.BAR_FLAG_ROUND_WIDTH,
+    })
     let ex: content.ItemExtras = content.item_extras_empty()
-    ex.flags = content.MITX_FLAG_NO_REEQUIP_ANIM
+    ex.flags = content.MITX_FLAG_NO_REEQUIP_ANIM | content.MITX_FLAG_NO_BREAK_RESET
         | (if no_nest { content.MITX_FLAG_NO_CONTAINER_NEST } else { 0u32 })
+    if path == "infinity_trident" {
+        ex.flags = ex.flags | content.MITX_FLAG_EXPLICIT_START_USE
+        ex.continuous_use_ticks = 72_000u32
+        ex.use_anim = content.USE_ANIM_TRIDENT
+    } else if path == "infinity_launcher" {
+        ex.flags = ex.flags | content.MITX_FLAG_EXPLICIT_START_USE
+        ex.continuous_use_ticks = 72_000u32
+        ex.use_anim = content.USE_ANIM_BOW
+    }
     let _: bool = b.set_item_extras(IF_NS, path, ex)
 }
 
@@ -224,15 +243,17 @@ priv fn register_blocks(mut b: content.ContentPackBuilder) {
     add_frame(mut b, "machine_frame_advanced", content.RARITY_EPIC, 0x9A5A_A8FFu32)
     add_frame(mut b, "machine_frame_supreme", content.RARITY_EPIC, 0xD4A2_38FFu32)
 
-    // Pink Slime Block (translucent, bouncy; friction 0.8 + sticky piston await GAP-IF-08, skipRendering awaits GAP-RFTB-02)
+    // Pink Slime Block (translucent, bouncy, skip-same-neighbor, vanilla-slime sticky piston, friction 0.8)
     b.add_block(IF_NS, "pink_slime_block", mk_blk(0.0f32, 0.0f32, 0u8, 0u8, 0u16, content.RENDER_TRANSLUCENT, content.BLK_TICKLESS | content.BLK_NO_SUFFOCATE, 0u16, 0xE87A_B8FFu32))
     let _: bool = b.set_block_sound(IF_NS, "pink_slime_block", .SlimeBlock)
     let pex: content.BlockExtras = content.block_extras_default()
-    pex.flags = content.MBLX_BOUNCE_SUPPRESS_FALL | content.MBLX_PROPAGATES_SKYLIGHT
+    pex.flags = content.MBLX_BOUNCE_SUPPRESS_FALL | content.MBLX_PROPAGATES_SKYLIGHT | content.MBLX_SKIP_SAME_NEIGHBOR
+    pex.flags_hi = content.MBLX_HI_STICKY_SLIME
     pex.fall_damage_mult = 0.0f32
     pex.bounce_living = 1.0f32
     pex.bounce_other = 0.8f32
     let _: bool = b.set_block_extras(IF_NS, "pink_slime_block", pex)
+    b.set_block_friction(IF_NS, "pink_slime_block", 0.8f32)
     b.add_item_in_tab(IF_NS, "pink_slime_block", mk_item(64u16, content.RARITY_COMMON, content.ITEM_BLOCK_ITEM, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u64, 0u32), IF_NS, "core")
 
     add_mach(mut b, "fluid_extractor", "core", sf4, 0u32, mc)
@@ -251,6 +272,10 @@ priv fn register_blocks(mut b: content.ContentPackBuilder) {
     add_mach(mut b, "animal_baby_separator", "ag_hus", sf4, 0u32, mc)
     add_mach(mut b, "mob_crusher", "ag_hus", sf4, 0u32, mc)
     add_mach(mut b, "hydroponic_bed", "ag_hus", 0u16, 0u32, 0x4E7A_4AFFu32)
+    let hex: content.BlockExtras = content.block_extras_default()
+    hex.push_reaction = content.PUSH_IMMOVEABLE
+    hex.flags_hi = content.MBLX_HI_SUSTAIN_FUNGUS_BONEMEAL
+    let _: bool = b.set_block_extras(IF_NS, "hydroponic_bed", hex)
     add_mach(mut b, "simulated_hydroponic_bed", "ag_hus", 0u16, 0u32, 0x4E7A_4AFFu32)
     add_mach(mut b, "mob_duplicator", "ag_hus", 0u16, 0u32, mc)
     add_mach(mut b, "wither_builder", "ag_hus", sf4, 0u32, 0x3A3A_42FFu32)
@@ -313,16 +338,17 @@ priv fn register_blocks(mut b: content.ContentPackBuilder) {
     let _: bool = b.set_block_sound(IF_NS, "conveyor", .Metal)
     let _: bool = b.set_block_state_props(IF_NS, "conveyor", [content.id_hash(IF_NS, "type")])
     let cex: content.BlockExtras = content.block_extras_default()
-    cex.flags = content.MBLX_ENTITY_INSIDE_EVENT | content.MBLX_NEIGHBOR_EVENT | content.MBLX_PROPAGATES_SKYLIGHT
+    cex.flags = content.MBLX_ENTITY_INSIDE_EVENT | content.MBLX_NEIGHBOR_EVENT | content.MBLX_PROPAGATES_SKYLIGHT | content.MBLX_DYNAMIC_SHAPE
     cex.push_reaction = content.PUSH_IMMOVEABLE
     let _: bool = b.set_block_extras(IF_NS, "conveyor", cex)
+    b.set_block_tint(IF_NS, "conveyor", content.BLOCK_TINT_CONSTANT, 0xFFFF_FFFFu32)
     b.add_item_in_tab(IF_NS, "conveyor", mk_item(64u16, content.RARITY_COMMON, content.ITEM_BLOCK_ITEM, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u64, 0u32), IF_NS, "transport")
 
     let tr_flags: u32 = content.BLK_SUB_BOX_SHAPE | content.BLK_NO_COLLISION | content.BLK_NO_SUFFOCATE | content.BLK_NO_REDSTONE_CONDUCT
     b.add_block(IF_NS, "transporter", mk_blk(1.5f32, 4.0f32, 0u8, 0u8, content.TOOL_PICKAXE, content.RENDER_CUTOUT, tr_flags, 0u16, 0x4A4A_52FFu32))
     let _: bool = b.set_block_sound(IF_NS, "transporter", .Metal)
     let tex: content.BlockExtras = content.block_extras_default()
-    tex.flags = content.MBLX_PROPAGATES_SKYLIGHT
+    tex.flags = content.MBLX_PROPAGATES_SKYLIGHT | content.MBLX_DYNAMIC_SHAPE
     tex.push_reaction = content.PUSH_IMMOVEABLE
     let _: bool = b.set_block_extras(IF_NS, "transporter", tex)
     b.add_item_in_tab(IF_NS, "transporter", mk_item(64u16, content.RARITY_COMMON, content.ITEM_BLOCK_ITEM, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u64, 0u32), IF_NS, "transport")
@@ -345,6 +371,7 @@ priv fn register_blocks(mut b: content.ContentPackBuilder) {
     bpex.push_reaction = content.PUSH_IMMOVEABLE
     bpex.clone_item_hash = if_hash("infinity_backpack")
     let _: bool = b.set_block_extras(IF_NS, "infinity_backpack_block", bpex)
+    b.set_block_tint(IF_NS, "infinity_backpack_block", content.BLOCK_TINT_CONSTANT, 0xFF7C_7C7Au32)
 }
 
 priv fn register_items(mut b: content.ContentPackBuilder) {
@@ -353,12 +380,8 @@ priv fn register_items(mut b: content.ContentPackBuilder) {
     add_plain(mut b, "dryrubber", "core", 64u16, 0u32)
     add_plain(mut b, "plastic", "core", 64u16, 0u32)
     add_plain(mut b, "fertilizer", "core", 64u16, use_on)
-    // Note: `pink_slime` shares its ID with the `pink_slime` fluid/MarrowLiquidBlock (see GAP-IF-00).
-    // Set `MITX_FLAG_USE_ITEM_DESC_PREFIX` so its display name resolves to `item.industrialforegoing.pink_slime`.
-    add_plain(mut b, "pink_slime", "core", 64u16, content.ITEM_USE_ON_HOOK)
-    let psex: content.ItemExtras = content.item_extras_empty()
-    psex.flags = content.MITX_FLAG_USE_ITEM_DESC_PREFIX
-    let _: bool = b.set_item_extras(IF_NS, "pink_slime", psex)
+    // Standalone plain item sharing its ID with the `pink_slime` fluid (GAP-IF-00 fixed in Marrow #770).
+    add_plain(mut b, "pink_slime", "core", 64u16, 0u32)
 
     add_plain(mut b, "pink_slime_ingot", "core", 64u16, 0u32)
     add_plain(mut b, "straw", "core", 1u16, use_on)
@@ -474,7 +497,7 @@ pub fn register_content(mut pack: content.ContentPackBuilder) {
     add_if_fluid(mut pack, "fermented_ore_meat", "fermented_ore_meat_bucket", "industrialforegoing:block/fluids/ether_gas_still", "industrialforegoing:block/fluids/ether_gas_flow", 0x9B6B_43E8u32, 1000i32, false, false, true)
     add_if_fluid(mut pack, "milk", "minecraft:milk_bucket", "industrialforegoing:block/fluids/milk_still", "industrialforegoing:block/fluids/milk_flow", 0xF5F5_F0F0u32, 1000i32, false, true, false)
 
-    // 1 Non-living entity: `infinity_nuke` (only 1 ENT_NON_LIVING until GAP-EXP-00 lands)
+    // 3 Entities: `infinity_nuke` (ENT_NON_LIVING), `trident_entity` & `launcher_projectile_entity` (ENT_BASE_THROWN_WEAPON)
     pack.add_entity(IF_NS, "infinity_nuke", content.EntityDef {
         id_hash: 0u64, name_off: 0u32, name_len: 0u32,
         width: 0.5f32, height: 1.5f32, eye_height: 0.75f32,
@@ -482,9 +505,40 @@ pub fn register_content(mut pack: content.ContentPackBuilder) {
         tracking_range: 128u16, update_interval: 20u8,
         spawn_group: content.SPAWN_MISC,
         flags: content.ENT_NON_LIVING | content.ENT_FIRE_IMMUNE | content.ENT_NO_GRAVITY
-            | content.ENT_SAVEABLE | content.ENT_SUMMONABLE,
+            | content.ENT_INVULNERABLE | content.ENT_SAVEABLE | content.ENT_SUMMONABLE,
         model_id: 0u32,
     })
+    let proj_flags: u32 = content.ENT_NON_LIVING | content.ENT_SUMMONABLE | content.ENT_SAVEABLE | content.ENT_NO_SHADOW
+    pack.add_entity(IF_NS, "trident_entity", content.EntityDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        width: 0.5f32, height: 0.5f32, eye_height: 0.25f32,
+        max_hp: 1.0f32, move_speed: 0.0f32, attack_dmg: 0.0f32, armor: 0.0f32,
+        tracking_range: 5u16, update_interval: 1u8,
+        spawn_group: content.SPAWN_MISC,
+        flags: proj_flags | content.ENT_FIRE_IMMUNE,
+        model_id: 0u32,
+    })
+    let _: bool = pack.set_entity_thrown_weapon(
+        IF_NS, "trident_entity", if_hash("infinity_trident"),
+        8.0f32, id_h("minecraft:item.trident.hit"),
+        content.PROJ_RENDER_ORIENTED, 1.0f32, 0.99f32, 0.0f32,
+        content.ENT_BASE_FLAG_NO_DESPAWN | content.ENT_BASE_FLAG_NO_DISPENSE,
+    )
+    pack.add_entity(IF_NS, "launcher_projectile_entity", content.EntityDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        width: 0.5f32, height: 0.5f32, eye_height: 0.25f32,
+        max_hp: 1.0f32, move_speed: 0.0f32, attack_dmg: 0.0f32, armor: 0.0f32,
+        tracking_range: 4u16, update_interval: 20u8,
+        spawn_group: content.SPAWN_MISC,
+        flags: proj_flags,
+        model_id: 0u32,
+    })
+    let _: bool = pack.set_entity_thrown_weapon(
+        IF_NS, "launcher_projectile_entity", if_hash("mob_imprisonment_tool"),
+        2.0f32, id_h("minecraft:entity.item_frame.remove_item"),
+        content.PROJ_RENDER_ORIENTED, 0.8f32, 0.6f32, 0.0f32,
+        content.ENT_BASE_FLAG_NO_DISPENSE,
+    )
 
     // 1 Damage type: `industrialforegoing:mob_slaughter`
     pack.add_damage_type(IF_NS, "mob_slaughter", content.DamageTypeDef {

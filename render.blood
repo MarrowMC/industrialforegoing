@@ -123,6 +123,28 @@ pub fn render_world_3d(mut st: LiveState) needs { marrow.WorldRead, marrow.Gpu }
     let pids: [u32; 8] = [0u32; 8]
     let pn: u32 = marrow.WorldRead.player_list(mut pids)
     let cur_dim: i32 = if pn > 0u32 { marrow.WorldRead.player_dim(pids[0u64]) } else { 0i32 }
+    // Sync per-position tintindex:0 layer tints for dyed conveyors and placed Infinity Backpacks.
+    if st.tint_applied_rev != st.tint_rev {
+        let empty_c: [i32; 0] = []
+        let _ = marrow.Gpu.set_block_tint_layer_batch(cur_dim, 0u8, 0u32, empty_c)
+        let ti_i: u64 = 0u64
+        while ti_i < st.machines.len() {
+            let tm: view MachineNode = st.machines[ti_i]
+            if tm.pos.dim == cur_dim {
+                if tm.kind == MK_CONVEYOR && tm.mode_b != 0u8 && tm.mode_b < 16u8 {
+                    let c3: [i32; 3] = [tm.pos.x, tm.pos.y, tm.pos.z]
+                    let _ = marrow.Gpu.set_block_tint_layer_batch(cur_dim, 0u8, dye_rgba(tm.mode_b), c3)
+                } else if tm.kind == MK_INFINITY_BACKPACK {
+                    let tier: u8 = infinity_tier_for_power(tm.energy)
+                    let rgba: u32 = (infinity_tier_rgb(tier) << 8u32) | 0xFFu32
+                    let c3: [i32; 3] = [tm.pos.x, tm.pos.y, tm.pos.z]
+                    let _ = marrow.Gpu.set_block_tint_layer_batch(cur_dim, 0u8, rgba, c3)
+                }
+            }
+            ti_i += 1u64
+        }
+        st.tint_applied_rev = st.tint_rev
+    }
     let t: f64 = st.ui.anim_tick.to_f64() + cam.partial_tick.to_f64()
     let pulse: f32 = (0.85 + 0.15 * fast_sin(t * 0.25)).to_f32()
 
@@ -200,12 +222,8 @@ pub fn render_world_3d(mut st: LiveState) needs { marrow.WorldRead, marrow.Gpu }
                         f += 1u8
                     }
                 }
-                // 5. Conveyor mounted upgrade plates + dye edge marker (full block tint awaits GAP-RFTB-02)
+                // 5. Conveyor mounted upgrade plates (belt dye color uses Gpu.set_block_tint_layer_batch)
                 if m.kind == MK_CONVEYOR {
-                    if m.mode_b != 15u8 && m.mode_b < 16u8 {
-                        let dc: u32 = dye_rgba(m.mode_b)
-                        add_wire_box(mut st.render.lines, cam, m.pos.x.to_f64() + 0.04, m.pos.y.to_f64() + 0.07, m.pos.z.to_f64() + 0.04, m.pos.x.to_f64() + 0.96, m.pos.y.to_f64() + 0.09, m.pos.z.to_f64() + 0.96, dc, 2.0f32)
-                    }
                     let f: u8 = 0u8
                     while f < 6u8 {
                         let fa: FaceAttach = m.faces[f.to_u64()]

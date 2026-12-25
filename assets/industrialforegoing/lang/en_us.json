@@ -599,6 +599,7 @@
   "industrialforegoing.subtitle.nuke_explosion": "Embrace Infinity Nuke's death and destruction",
   "entity.industrialforegoing.infinity_nuke": "Infinity Nuke",
   "entity.industrialforegoing.launcher_projectile_entity": "Plunger",
+  "entity.industrialforegoing.trident_entity": "Infinity Trident",
   "text.industrialforegoing.machine_settings_copier.settings_stored": "Settings Stored",
   "text.industrialforegoing.machine_settings_copier.settings_copied": "Settings Copied",
   "text.industrialforegoing.machine_settings_copier.settings_clear": "* Sneak Right Click to clear the copied settings",

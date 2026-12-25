@@ -195,6 +195,8 @@ test "ifw1_world_save_roundtrip_and_corrupt_fuzz" {
 test "sim_core_processing_chain_and_mycelial_reactor" {
     let sim = marrow.sim_new()
     defer std.sync.Shared.release_mutex<marrow.SimState>(move sim)
+    marrow.sim_set_item_fuel(sim, id_h("minecraft:coal"), marrow.FuelInfo { burn_ticks: 1600i32, speed_mult: 1.0f32, remainder_hash: 0u64, remainder_meta_id: 0u32 })
+    marrow.sim_set_item_fuel(sim, id_h("minecraft:charcoal"), marrow.FuelInfo { burn_ticks: 1600i32, speed_mult: 1.0f32, remainder_hash: 0u64, remainder_meta_id: 0u32 })
     provide { marrow.SimHost(sim) } {
         let _ = marrow.WorldWrite.chunk_force(0i32, 0i32, 0i32, true)
         let st: LiveState = live_state_new()
@@ -381,6 +383,9 @@ test "sim_transporter_item_and_fluid_conservation" {
 test "sim_stonework_dye_furnace_composter_sludge_spores_and_sided_io" {
     let sim = marrow.sim_new()
     defer std.sync.Shared.release_mutex<marrow.SimState>(move sim)
+    marrow.sim_add_cooking_recipe(sim, marrow.COOKING_SMELTING, if_hash("dryrubber"), marrow.CookingMatch { result: make_stack_handle(if_hash("plastic"), 1u32, 0u32), experience: 0.3f32, cooking_time: 200u32 })
+    marrow.sim_add_cooking_recipe(sim, marrow.COOKING_SMELTING, id_h("minecraft:raw_iron"), marrow.CookingMatch { result: make_stack_handle(id_h("minecraft:iron_ingot"), 1u32, 0u32), experience: 0.7f32, cooking_time: 200u32 })
+    marrow.sim_add_cooking_recipe(sim, marrow.COOKING_SMELTING, id_h("minecraft:sand"), marrow.CookingMatch { result: make_stack_handle(id_h("minecraft:glass"), 1u32, 0u32), experience: 0.1f32, cooking_time: 200u32 })
     provide { marrow.SimHost(sim) } {
         let _ = marrow.WorldWrite.chunk_force(0i32, 0i32, 0i32, true)
         let st: LiveState = live_state_new()
@@ -559,5 +564,229 @@ test "sim_backpack_c2s_bulk_conservation_and_locked_slot" {
         assert st.sessions[0u64].carried.count == 64i32
         close_session_server(mut st, 1u32, false)
         assert stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 1u16)).count == 64i32
+    }
+}
+test "firework_generator_snbt_exact_formula" {
+    // Plain flight_duration=1, no explosions -> (80, 60)
+    let (t1, p1) = calc_firework_gen_from_snbt("{\"minecraft:fireworks\":{flight_duration:1b,explosions:[]}}")
+    assert t1 == 80i32 && p1 == 60i64
+    // Flight 3, no explosions -> (80, 180)
+    let (t2, p2) = calc_firework_gen_from_snbt("{\"minecraft:fireworks\":{flight_duration:3b}}")
+    assert t2 == 80i32 && p2 == 180i64
+    // Creeper (1.5) * 2 colors (1.02) * 1 fade (1 + 1/90) * trail (1.6) * twinkle (1.4) = 3.46528 -> * 80 = 277
+    let (t3, p3) = calc_firework_gen_from_snbt("{\"minecraft:fireworks\":{flight_duration:2b,explosions:[{shape:\"creeper\",colors:[I;16711680,65280],fade_colors:[I;255],has_trail:1b,has_twinkle:1b}]}}")
+    assert t3 == 277i32 && p3 == 120i64
+    // Star (1.2) + has_trail:0b (no trail) -> 96
+    let (t4, p4) = calc_firework_gen_from_snbt("{\"minecraft:fireworks\":{flight_duration:1b,explosions:[{shape:\"star\",has_trail:0b,has_twinkle:false}]}}")
+    assert t4 == 96i32 && p4 == 60i64
+    // Missing fireworks component -> (0, 0)
+    let (t5, p5) = calc_firework_gen_from_snbt("{\"minecraft:max_stack_size\":64}")
+    assert t5 == 0i32 && p5 == 0i64
+}
+
+test "ifw1_v2_pending_drops_and_mcp1_reintern" {
+    let sim1 = marrow.sim_new()
+    defer std.sync.Shared.release_mutex<marrow.SimState>(move sim1)
+    let blob: Vec<u8> = Vec.new<u8>()
+    provide { marrow.SimHost(sim1) } {
+        let st: LiveState = live_state_new()
+        let d: IfItemData = item_data_default()
+        d.flags = IFF_HAS_MOB
+        d.mob_type = id_h("minecraft:sheep")
+        d.mob_hp = 8i32; d.mob_max_hp = 8i32; d.mob_name = "Pinky"
+        let .Some(mit_mid) = write_item_data_ex(0u32, d, false, false, 0u32, 0u32, false, 0u32, "{Color:6b,CustomName:\"Pinky\"}") else {
+            assert false; return
+        }
+        let id_d: IfItemData = item_data_default()
+        id_d.energy = 16_000_000i64
+        id_d.selected_tier = 2u8
+        id_d.fluid_mb = 500_000i32
+        let .Some(dr_mid) = write_infinity_meta(0u32, id_d) else {
+            assert false; return
+        }
+        // Verify secondary MITD v2 biofuel bar = 500 permille.
+        let .Some(raw_dr) = read_host_mcp1(dr_mid) else { assert false; return }
+        let .Some(unw) = component.unwrap_host_custom_data_mcp1(raw_dr.view_of()) else { assert false; return }
+        let .Some(pt) = component.decode_patch(unw.view_of()) else { assert false; return }
+        let .Some(fb) = pt.get_payload(COMP_KEY_IF_FUEL_BAR) else { assert false; return }
+        assert fb.len() == 4u64 && wire.get_u32_le(fb, 0u64) == 500u32
+
+        let dup: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 1i32, y: 64i32, z: 2i32 }, MK_MOB_DUPLICATOR, DIR_NORTH, st.cfg)
+        dup.slots[0u64] = stack_new(if_hash("mob_imprisonment_tool"), 1i32, mit_mid)
+        st.machines.push(move dup)
+        st.pending_drops.push(PendingDrop {
+            pos: BlockCoord { dim: 0i32, x: 3i32, y: 64i32, z: 4i32 },
+            stack: stack_new(if_hash("infinity_drill"), 1i32, dr_mid),
+        })
+        snapshot_live_meta_cache(mut st)
+        assert st.meta_cache.len() == 2u64
+        blob = encode_world_save(st)
+    }
+
+    // Load into a completely fresh SimHost (pre-seed a dummy meta so IDs shift!).
+    let sim2 = marrow.sim_new()
+    defer std.sync.Shared.release_mutex<marrow.SimState>(move sim2)
+    provide { marrow.SimHost(sim2) } {
+        let dummy: IfItemData = item_data_default()
+        dummy.fluid_mb = 123i32
+        let _ = write_meat_feeder_meta(0u32, dummy)
+        let st2: LiveState = live_state_new()
+        assert decode_world_save(blob.view_of(), mut st2)
+        reintern_saved_meta(mut st2)
+        assert st2.machines.len() == 1u64 && st2.pending_drops.len() == 1u64
+        let rmid: u32 = st2.machines[0u64].slots[0u64].meta_id
+        assert read_item_data(rmid).mob_name == "Pinky"
+        assert (read_mob_snbt(rmid) ?? "") == "{Color:6b,CustomName:\"Pinky\"}"
+        let dmid: u32 = st2.pending_drops[0u64].stack.meta_id
+        let rd: IfItemData = read_item_data(dmid)
+        assert rd.energy == 16_000_000i64 && rd.fluid_mb == 500_000i32
+    }
+}
+
+test "sim_backpack_pickup_and_bioreactor_sim_parity" {
+    let sim = marrow.sim_new()
+    defer std.sync.Shared.release_mutex<marrow.SimState>(move sim)
+    marrow.sim_add_player(sim, 1u32, 0i32, marrow.Vec3d { x: 0.0, y: 64.0, z: 0.0 })
+    provide { marrow.SimHost(sim) } {
+        let st: LiveState = live_state_new()
+        let (bpid, bi) = ensure_backpack(mut st, 0u64, TIER_POOR)
+        st.backpacks[bi].pickup_mode = 1u8 // Match
+        st.backpacks[bi].slots[0u64] = stack_new(id_h("minecraft:cobblestone"), 10i32, 0u32)
+        let d: IfItemData = item_data_default()
+        d.backpack_id = bpid; d.sub_a = 1u8
+        let .Some(bpmid) = write_infinity_meta(0u32, d) else { assert false; return }
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, make_stack_handle(if_hash("infinity_backpack"), 1u32, bpmid))
+
+        // Unmatched item ignored in Match mode.
+        handle_if_item_pickup(mut st, marrow.ItemPickupEvent {
+            kind: marrow.PICKUP_KIND_ITEM_ENTITY, player_id: 1u32, dim: 0i32,
+            entity: ai.EntityId { bits: 99u64 }, item_hash: id_h("minecraft:diamond"),
+            meta_id: 0u32, count: 5u32, pos: marrow.Vec3d { x: 0.0, y: 64.0, z: 0.0 },
+        })
+        assert stack_is_empty(st.backpacks[bi].slots[1u64])
+
+        // Matched item absorbed in Match mode.
+        handle_if_item_pickup(mut st, marrow.ItemPickupEvent {
+            kind: marrow.PICKUP_KIND_ITEM_ENTITY, player_id: 1u32, dim: 0i32,
+            entity: ai.EntityId { bits: 100u64 }, item_hash: id_h("minecraft:cobblestone"),
+            meta_id: 0u32, count: 100u32, pos: marrow.Vec3d { x: 0.0, y: 64.0, z: 0.0 },
+        })
+        assert st.backpacks[bi].slots[0u64].count == 110i32
+
+        // All mode accepts diamond, rejects nested backpack and META_ID_INVALID.
+        st.backpacks[bi].pickup_mode = 2u8
+        handle_if_item_pickup(mut st, marrow.ItemPickupEvent {
+            kind: marrow.PICKUP_KIND_ITEM_ENTITY, player_id: 1u32, dim: 0i32,
+            entity: ai.EntityId { bits: 101u64 }, item_hash: id_h("minecraft:diamond"),
+            meta_id: marrow.META_ID_INVALID, count: 5u32, pos: marrow.Vec3d { x: 0.0, y: 64.0, z: 0.0 },
+        })
+        assert stack_is_empty(st.backpacks[bi].slots[1u64])
+        handle_if_item_pickup(mut st, marrow.ItemPickupEvent {
+            kind: marrow.PICKUP_KIND_ITEM_ENTITY, player_id: 1u32, dim: 0i32,
+            entity: ai.EntityId { bits: 102u64 }, item_hash: if_hash("infinity_backpack"),
+            meta_id: 0u32, count: 1u32, pos: marrow.Vec3d { x: 0.0, y: 64.0, z: 0.0 },
+        })
+        assert stack_is_empty(st.backpacks[bi].slots[1u64])
+        handle_if_item_pickup(mut st, marrow.ItemPickupEvent {
+            kind: marrow.PICKUP_KIND_ITEM_ENTITY, player_id: 1u32, dim: 0i32,
+            entity: ai.EntityId { bits: 103u64 }, item_hash: id_h("minecraft:diamond"),
+            meta_id: 0u32, count: 5u32, pos: marrow.Vec3d { x: 0.0, y: 64.0, z: 0.0 },
+        })
+        assert st.backpacks[bi].slots[1u64].count == 5i32
+
+        // BioReactor simulate == execute when inserting > 64 of one item type!
+        let br: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 0i32, y: 64i32, z: 0i32 }, MK_BIOREACTOR, DIR_NORTH, st.cfg)
+        st.machines.push(move br)
+        let big_in: IfStack = stack_new(id_h("minecraft:carrot"), 200i32, 0u32)
+        let sim_n: i32 = if_item_insert(mut st, 0u64, FACE_NONE, marrow.PORT_IO_SLOT_ANY, big_in, true)
+        let exe_n: i32 = if_item_insert(mut st, 0u64, FACE_NONE, marrow.PORT_IO_SLOT_ANY, big_in, false)
+        assert sim_n == 64i32 && exe_n == 64i32
+    }
+}
+
+test "sim_nuke_voices_creative_tab_stasis_and_fuel_remainder" {
+    let sim = marrow.sim_new()
+    defer std.sync.Shared.release_mutex<marrow.SimState>(move sim)
+    marrow.sim_set_item_fuel(sim, id_h("minecraft:lava_bucket"), marrow.FuelInfo {
+        burn_ticks: 20_000i32, speed_mult: 1.0f32,
+        remainder_hash: id_h("minecraft:bucket"), remainder_meta_id: 0u32,
+    })
+    let mob: ai.EntityId = ai.EntityId { bits: 42u64 }
+    marrow.sim_set_entity_nbt(sim, mob, "{Color:14b}")
+    provide { marrow.SimHost(sim) } {
+        let _ = marrow.WorldWrite.chunk_force(0i32, 0i32, 0i32, true)
+        assert seed_tool_creative_tab()
+        assert (capture_entity_snbt(mob) ?? "") == "{Color:14b}"
+
+        let st: LiveState = live_state_new()
+        // Nuke looping voice start -> transition -> stop on disarm.
+        st.nukes.push(NukeNode {
+            entity_bits: 77u64, pos: BlockCoord { dim: 0i32, x: 0i32, y: 64i32, z: 0i32 },
+            radius: 8i32, state: 1u8, ticks: 10i32, shell_r: 0i32, meta_id: 0u32, tier: 0u8,
+        })
+        sync_nuke_voices(mut st)
+        assert st.nuke_voices.len() == 1u64 && st.nuke_voices[0u64].state == 1u8
+        st.nukes[0u64].state = 2u8
+        sync_nuke_voices(mut st)
+        assert st.nuke_voices.len() == 1u64 && st.nuke_voices[0u64].state == 2u8
+        st.nukes[0u64].state = 0u8
+        sync_nuke_voices(mut st)
+        assert st.nuke_voices.is_empty()
+
+        // Stasis expiry clears lease cleanly.
+        st.stasis_frozen.push(StasisRec { entity_bits: 42u64, expire_tick: 5u64 })
+        st.server_tick = 4u64; tick_stasis_expiry(mut st)
+        assert st.stasis_frozen.len() == 1u64
+        st.server_tick = 5u64; tick_stasis_expiry(mut st)
+        assert st.stasis_frozen.is_empty()
+
+        // Pitiful Generator preserves lava_bucket -> bucket remainder via live item_fuel_info.
+        let pg: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 2i32, y: 64i32, z: 0i32 }, MK_PITIFUL_GEN, DIR_NORTH, st.cfg)
+        pg.slots[0u64] = stack_new(id_h("minecraft:lava_bucket"), 1i32, 0u32)
+        st.machines.push(move pg)
+        tick_all_machines(mut st)
+        assert st.machines[0u64].slots[0u64].item_hash == id_h("minecraft:bucket")
+        assert st.machines[0u64].progress == 19_999i32
+
+        // Dynamic shapes for transporter & conveyor execute cleanly.
+        let tr: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 4i32, y: 64i32, z: 0i32 }, MK_TRANSPORTER, DIR_NORTH, st.cfg)
+        tr.faces[DIR_WEST.to_u64()] = FaceAttach { kind: TR_ITEM, action: TRA_EXTRACT, param: 1i32, filter: ghost_filter_default() }
+        sync_dynamic_shape(tr)
+        clear_dynamic_shape(tr.pos)
+    }
+}
+
+test "pillar_p4_essence_math_snbt_cap_and_industry_ops" {
+    // Exact upstream EnchantmentApplicatorTile.getEssenceConsumed(level)
+    assert essence_for_level(0i32) == 0i32
+    assert essence_for_level(1i32) == 140i32      // (1 + 6) * 20
+    assert essence_for_level(16i32) == 7040i32    // (256 + 96) * 20
+    assert essence_for_level(30i32) == 27_900i32  // 1395 * 20
+    assert essence_for_level(32i32) == 32_560i32  // 1628 * 20
+
+    // Breaker IDs are strictly negative and deterministic.
+    let b1: i32 = extractor_breaker_id(BlockCoord { dim: 0i32, x: -4i32, y: 64i32, z: -1i32 })
+    let b2: i32 = extractor_breaker_id(BlockCoord { dim: 0i32, x: -3i32, y: 64i32, z: -1i32 })
+    assert b1 < 0i32 && b2 < 0i32 && b1 != b2
+
+    // MIT SNBT cap matches WorldWrite.spawn_entity_nbt SNBT_MAX_BYTES = 16384 (#907).
+    assert MAX_MOB_SNBT_BYTES == 16_384u64
+    let sim = marrow.sim_new()
+    defer std.sync.Shared.release_mutex<marrow.SimState>(move sim)
+    let big_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16_400u64)
+    big_b.push_byte(123u8)
+    let k: u64 = 0u64
+    while k < 16_390u64 { big_b.push_byte(97u8); k += 1u64 }
+    big_b.push_byte(125u8)
+    let big_v: Vec<u8> = std.bytes.Bytes.into_vec(move big_b)
+    let .Ok { value: big_s } = (try std.text.from_utf8_slice(big_v.view_of())) else { assert false; return }
+    let huge_mob: ai.EntityId = ai.EntityId { bits: 9001u64 }
+    marrow.sim_set_entity_nbt(sim, huge_mob, big_s)
+    provide { marrow.SimHost(sim) } {
+        // Must refuse cleanly instead of capturing an un-spawnable >16 KiB mob!
+        assert capture_entity_snbt(huge_mob).is_none()
+        assert marrow.WorldWrite.set_block_destroy_progress(0i32, b1, -4i32, 64i32, -1i32, 5i32)
+        assert marrow.WorldWrite.set_block_destroy_progress(0i32, b1, -4i32, 64i32, -1i32, -1i32)
+        assert marrow.WorldWrite.player_spin_attack(1u32, 20i32, 12.0f32)
     }
 }
