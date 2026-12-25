@@ -4,7 +4,8 @@
 - **Pinned release / branch:** `26.1.2-3.7.5` (branch `26.1`, Minecraft `26.1.2`)
 - **Pinned commit SHA:** `a7cdb0e1ac0cae063ed4232391e6518fda61a30e` (2026-12-18)
 - **License:** MIT (`LICENSE` blob `848b6ea87b08a50f877b0e0e6f09d7dfbcfeedae`; see `THIRD_PARTY_NOTICES.md`)
-- **Target:** Standalone Marrow (`snap-ea87bda8`, `marrow 0.3.10`, `SDK_SCHEMA_HASH = 0xAB1CF759741AB108`), Blood `0.0.22`, unmodified vanilla Minecraft `26.4.1`
+- **Target:** Standalone Marrow (`sdk: "^0.3.9"`), Blood `0.0.23`, unmodified vanilla Minecraft `26.4.1`
+- **Verified snapshot:** `snap-ea87bda8` (`marrow 0.3.10`, `SDK_SCHEMA_HASH = 0xAB1CF759741AB108`)
 - **Status:** `SHIPPED` (`v0.0.2`, 90/90 rows `done`, 0 `blocked`)
 
 ## Upstream `26.1.2-3.7.5` Scope Notes (Removed Upstream Before `26.1`)

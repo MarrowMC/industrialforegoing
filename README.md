@@ -5,7 +5,7 @@
 
 ![Industrial Foregoing on Marrow](docs/cover.webp)
 
-Clean-room [Blood](https://github.com/anomalyco/blood) (`0.0.22`) port of
+Clean-room [Blood](https://github.com/anomalyco/blood) (`0.0.23`) port of
 [Industrial Foregoing](https://github.com/InnovativeOnlineIndustries/Industrial-Foregoing)
 (`26.1.2-3.7.5`, commit `a7cdb0e1ac0cae063ed4232391e6518fda61a30e`, MIT) for
 standalone [Marrow](https://marrowmc.com) on unmodified vanilla Minecraft
