@@ -704,13 +704,14 @@ priv fn tick_mob_slaughter(mut st: LiveState, idx: u64) needs { marrow.WorldRead
                     let is_an: bool = is_vanilla_animal(th)
                     let meat_mb: i32 = if is_an { hp } else { hp * 20i32 }
                     let pink_mb: i32 = if is_an { hp * 20i32 } else { hp }
-                    st.slaughter_victims.push(eids[i].bits)
-                    let _ = marrow.WorldWrite.apply_damage(eids[i], if_hash("mob_slaughter"), ed.health + 100.0f32, ai.EntityId { bits: 0u64 })
-                    let _ = tank_fill(mut st.machines[idx].tank_a, if_hash("meat"), meat_mb, false)
-                    let _ = tank_fill(mut st.machines[idx].tank_b, if_hash("pink_slime"), pink_mb, false)
-                    let _ = machine_spend_fe(mut st.machines[idx], 400i64, st.cfg)
-                    st.dirty = true
-                    return
+                    // Synchronous lethal hit with DMG_EX_SUPPRESS_DROPS preserves death sound/animation while suppressing vanilla item/XP drops.
+                    if marrow.WorldWrite.apply_damage_ex(eids[i], if_hash("mob_slaughter"), ed.health * 10.0f32 + 1000.0f32, ai.ENTITY_NULL, marrow.DMG_EX_SUPPRESS_DROPS, 0u8) {
+                        let _ = tank_fill(mut st.machines[idx].tank_a, if_hash("meat"), meat_mb, false)
+                        let _ = tank_fill(mut st.machines[idx].tank_b, if_hash("pink_slime"), pink_mb, false)
+                        let _ = machine_spend_fe(mut st.machines[idx], 400i64, st.cfg)
+                        st.dirty = true
+                        return
+                    }
                 }
             }
         }
@@ -779,10 +780,10 @@ priv fn tick_mob_crusher(mut st: LiveState, idx: u64) needs { marrow.WorldRead, 
                                     pos.dim, 0u64, marrow.LOOT_SET_ENTITY, orig, eids[i],
                                     id_h("minecraft:diamond_sword"), 0u32, 0.0f32, marrow.LOOT_ROLL_AS_PLAYER, mut lbuf,
                                 )
-                                // Despawn synchronously after rolling LOOT_SET_ENTITY + entity_xp_reward so
-                                // synchronous apply_damage_ex cannot bypass on_living_death drop suppression.
-                                if marrow.WorldWrite.entity_despawn(eids[i]) {
-                                    let _ = marrow.WorldWrite.spawn_particle(pos.dim, id_h("minecraft:poof"), marrow.Vec3d { x: orig.x, y: orig.y + 0.5, z: orig.z }, marrow.Vec3d { x: 0.3, y: 0.3, z: 0.3 }, 0.02f32, 10u32, 0u64, 0u32)
+                                // Lethal player-attributed hit with DMG_EX_SUPPRESS_DROPS (#933): suppresses vanilla item & XP
+                                // drops (already captured above) while preserving real death sound, animation, and other mods' hooks.
+                                let kill_flags: u32 = marrow.DMG_EX_AS_PLAYER | marrow.DMG_EX_SUPPRESS_DROPS
+                                if marrow.WorldWrite.apply_damage_ex(eids[i], id_h("minecraft:player_attack"), ed.health * 10.0f32 + 1000.0f32, ai.ENTITY_NULL, kill_flags, 0u8) {
                                     let lim: u64 = if ln.to_u64() > 16u64 { 16u64 } else { ln.to_u64() }
                                     let lk: u64 = 0u64
                                     while lk < lim {

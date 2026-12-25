@@ -205,6 +205,7 @@ pub fn capture_entity_snbt(target: ai.EntityId) -> Option<str> needs { marrow.Wo
     let n2: i64 = marrow.WorldRead.entity_save_nbt(target, fl, mut buf.items.slice_mut(0u64, need))
     if n2 != n { return .None }
     let .Ok { value: s } = (try std.text.from_utf8_slice(buf.view_of())) else { return .None }
+    if !marrow.entity_snbt_lexical_bounds_ok(s) { return .None }
     .Some(move s)
 }
 
