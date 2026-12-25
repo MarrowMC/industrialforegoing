@@ -413,6 +413,24 @@
       "path": "/act",
       "body": {
         "type": "cmd",
+        "text": "/setblock 2 64 -8 industrialforegoing:mob_slaughter_factory[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/summon minecraft:cow 2.5 64 -8.5 {NoAI:1b,PersistenceRequired:1b}"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
         "text": "/setblock 4 64 0 industrialforegoing:potion_brewer[facing=south]"
       },
       "phase": "setup"
@@ -3164,6 +3182,49 @@
       "method": "POST",
       "path": "/act",
       "body": {
+        "type": "cmd",
+        "text": "/execute unless entity @e[type=minecraft:experience_orb,x=-2,y=63,z=-3,dx=5,dy=3,dz=5] unless entity @e[type=minecraft:cow,x=-1,y=63,z=-2,dx=3,dy=3,dz=3] run setblock 1 64 -4 minecraft:emerald_block"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute unless entity @e[type=minecraft:cow,x=1,y=63,z=-10,dx=3,dy=3,dz=3] unless entity @e[type=minecraft:item,x=0,y=63,z=-11,dx=5,dy=3,dz=5] unless entity @e[type=minecraft:experience_orb,x=0,y=63,z=-11,dx=5,dy=3,dz=5] run setblock 2 64 -6 minecraft:emerald_block"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "type": "block_state",
+      "pos": [
+        1,
+        64,
+        -4
+      ],
+      "block": "minecraft:emerald_block"
+    },
+    {
+      "type": "block_state",
+      "pos": [
+        2,
+        64,
+        -6
+      ],
+      "block": "minecraft:emerald_block"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
         "type": "teleport",
         "pos": [
           -7.5,
@@ -3448,6 +3509,24 @@
       "body": {
         "ticks": 3
       }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "mouse_move",
+        "x": 253,
+        "y": 155,
+        "space": "gui"
+      },
+      "phase": "play"
     },
     {
       "method": "POST",

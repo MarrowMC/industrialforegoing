@@ -4,8 +4,8 @@
 - **Pinned release / branch:** `26.1.2-3.7.5` (branch `26.1`, Minecraft `26.1.2`)
 - **Pinned commit SHA:** `a7cdb0e1ac0cae063ed4232391e6518fda61a30e` (2026-12-18)
 - **License:** MIT (`LICENSE` blob `848b6ea87b08a50f877b0e0e6f09d7dfbcfeedae`; see `THIRD_PARTY_NOTICES.md`)
-- **Target:** Standalone Marrow (`snap-30d8d08f`, `marrow 0.3.9`, `SDK_SCHEMA_HASH = 0xACCAB7379BCAAB85`, 719 SDK ops), Blood `0.0.22`, unmodified vanilla Minecraft `26.4.1`
-- **Status:** `SHIPPED` (`v0.0.1`, 90/90 rows `done`, 0 `blocked`)
+- **Target:** Standalone Marrow (`snap-ea87bda8`, `marrow 0.3.10`, `SDK_SCHEMA_HASH = 0xAB1CF759741AB108`), Blood `0.0.22`, unmodified vanilla Minecraft `26.4.1`
+- **Status:** `SHIPPED` (`v0.0.2`, 90/90 rows `done`, 0 `blocked`)
 
 ## Upstream `26.1.2-3.7.5` Scope Notes (Removed Upstream Before `26.1`)
 
@@ -64,11 +64,11 @@ The following legacy 1.19/1.20 items are **not** registered in upstream `1.21` o
 | `plant_sower` | Block/BE | `done` | 9 zone slots, auto-tills dirt/grass for crops, validates placement via `WorldRead.block_can_survive` |
 | `plant_fertilizer` | Block/BE | `done` | Uses `WorldWrite.apply_bonemeal_ex` (`BONEMEAL_GROW_TREE \| BONEMEAL_ALLOW_MARROW`) with particles |
 | `plant_gatherer` | Block/BE | `done` | Harvests mature crops, pumpkin/melon, tall plants, and `#minecraft:logs` via live `WorldWrite.roll_block_loot` + 20 mB sludge |
-| `mob_slaughter_factory` | Block/BE | `done` | Exact `hp` / `hp*20` animal-vs-monster `meat`/`pink_slime`, `mob_slaughter` damage type, suppresses vanilla drops |
+| `mob_slaughter_factory` | Block/BE | `done` | Exact `hp` / `hp*20` animal-vs-monster `meat`/`pink_slime`, `mob_slaughter` damage type via synchronous `apply_damage_ex` (`DMG_EX_SUPPRESS_DROPS`, Marrow `#933`), suppresses vanilla item/XP drops |
 | `animal_rancher` | Block/BE | `done` | Shears `ED_FLAG_SHEARABLE` mobs directly into output slots via `WorldWrite.entity_shear` and milks vanilla/modded mobs (`synthetic_player_act`) |
 | `animal_feeder` | Block/BE | `done` | Breeds ready same-type pairs via `animal_can_breed_with` / `animal_set_in_love` (respects `max_animals_in_area`, returns `water_bucket` for axolotl `tropical_fish_bucket`) |
 | `animal_baby_separator` | Block/BE | `done` | Moves babies or adults (`mode_a`) to front via `entity_set_pose` |
-| `mob_crusher` | Block/BE | `done` | Player-attributed `apply_damage_ex` (`DMG_EX_AS_PLAYER`), direct `roll_loot_table` (`LOOT_SET_ENTITY`), exact `entity_xp_reward * 20` mB essence, drop-suppression on lethal hits, blacklist tag |
+| `mob_crusher` | Block/BE | `done` | Player-attributed `apply_damage_ex` (`DMG_EX_AS_PLAYER \| DMG_EX_SUPPRESS_DROPS`, Marrow `#933`) preserving real death sound/animation/hooks, direct `roll_loot_table` (`LOOT_SET_ENTITY`), exact `entity_xp_reward * 20` mB essence, zero duplicate ground drops/XP orbs, blacklist tag |
 | `hydroponic_bed` | Block/BE | `done` | 26 native `26.4.1` `#minecraft:supports_*` tags, `MBLX_HI_SUSTAIN_FUNGUS_BONEMEAL`, neighbor water/ether/FE sharing, `apply_bonemeal_ex` + `random_tick_block`, `roll_block_loot` auto-harvest/replant, trains processor |
 | `simulated_hydroponic_bed` | Block/BE | `done` | Exact `log_200(executions)` efficiency + configurable execution growth chance |
 | `hydroponic_simulation_processor` | Item | `done` | Stores crop/output/executions in `MCP1`, tooltip with efficiency |
@@ -139,7 +139,7 @@ The following legacy 1.19/1.20 items are **not** registered in upstream `1.21` o
 | ID | Kind | Status | Notes / Gap |
 | --- | --- | --- | --- |
 | `meat_feeder` | Item | `done` | 512,000 mB, auto-feeds 400 mB from inventory or `accessories` `hat` slot, `MITD` bar, fills from meat tanks |
-| `mob_imprisonment_tool` | Item | `done` | Full-NBT capture/release via `WorldRead.entity_save_nbt` (strips UUID/Pos/Passengers; despawn-first + slot-write rollback; cleanly refuses `> 16,384` B snapshots matching `spawn_entity_nbt` `SNBT_MAX_BYTES`, Marrow `#907`), blacklist, `onlyOwnerCanCapture`, `custom_model_data` tint |
+| `mob_imprisonment_tool` | Item | `done` | Full-NBT capture/release via `WorldRead.entity_save_nbt` (strips UUID/Pos/Passengers; despawn-first + slot-write rollback; supports up to `65,536` B via `ENTITY_SAVE_SNBT_MAX_BYTES` + `entity_snbt_lexical_bounds_ok`, Marrow `#918`, cleanly refusing oversized mobs), blacklist, `onlyOwnerCanCapture`, `custom_model_data` tint |
 | `infinity_drill` | Item | `done` | 7 tiers (`POOR..ARTIFACT`, 1x1..13x13), FE + biofuel, 3D wireframe preview, GUI, `custom_model_data` tint |
 | `infinity_saw` | Item | `done` | 7 tiers, BFS connected-log tree felling, FE + biofuel, GUI |
 | `infinity_hammer` | Item | `done` | 7 tiers, tier-scaled damage, configurable beheading skull drops, GUI |

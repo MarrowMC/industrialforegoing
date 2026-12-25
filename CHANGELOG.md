@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-26 v0.0.2
+
+### Highlights
+
+- **Real Mob Death Animations and Sounds in Mob Crusher and Mob Slaughter Factory**: Lethal hits now run through `WorldWrite.apply_damage_ex` with `DMG_EX_SUPPRESS_DROPS`, keeping vanilla death sounds, animations, and other mods' death hooks while preventing duplicate ground item drops and XP orbs.
+- **64 KiB Mob Imprisonment Tool and Mob Duplicator Captures**: Raised the captured entity SNBT limit from 16 KiB to 64 KiB (`ENTITY_SAVE_SNBT_MAX_BYTES = 65,536`) with lexical depth/node validation, so heavy mobs such as villagers with full trade lists and chested donkeys or mules capture and release cleanly.
+
+### Machines & Tools
+
+#### Improvements
+
+- Switched Mob Crusher lethal hits from `entity_despawn` plus `poof` particles to `apply_damage_ex` with `DMG_EX_AS_PLAYER | DMG_EX_SUPPRESS_DROPS`.
+- Switched Mob Slaughter Factory lethal hits to synchronous `apply_damage_ex` with `DMG_EX_SUPPRESS_DROPS`, granting meat and pink slime only when the hit succeeds.
+- Raised `MAX_MOB_SNBT_BYTES` from `16,384` to `65,536` and checked `entity_snbt_lexical_bounds_ok` before despawning a captured mob.
+- Adopted the exported `marrow.EV_FLAG_CREATIVE`, `marrow.EV_FLAG_COMMITTED`, and `marrow.EV_FLAG_ITEM_META` constants in `hooks.blood`.
+
 ## 2026-12-26 v0.0.1
 
 ### Highlights

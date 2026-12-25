@@ -4,10 +4,6 @@ namespace industrialforegoing
 // Industrial Foregoing (26.1.2-3.7.5). All inventory/GUI mutations are strictly
 // server-authoritative and validated against reach, dimension, and session state.
 
-priv const EV_CREATIVE: u32 = 1u32 << 2u32
-priv const EV_COMMITTED: u32 = 1u32 << 3u32
-priv const EV_ITEM_META: u32 = 1u32 << 4u32
-
 priv fn claim_state() -> Option<marrow.StateLease<StateAnchor>> needs { marrow.Core } {
     marrow.state_claim<StateAnchor>(|| new_state_anchor())
 }
@@ -707,8 +703,8 @@ pub fn on_block_place() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
     let ev_f: u8 = if ev.face < 6u8 { ev.face } else { DIR_NORTH }
     let facing: u8 = read_block_facing(ev.block_state_id, read_live_facing(pos, ev_f))
     let m: MachineNode = machine_node_new(pos, kind, facing, sl[0u64].cfg)
-    // Only read ev.meta_id when RT_EV_FLAG_ITEM_META is set (otherwise runtime puts state_meta_12 there; Marrow #911).
-    if (ev.flags & EV_ITEM_META) != 0u32 && ev.meta_id != 0u32 && ev.meta_id != marrow.META_ID_INVALID && kind != MK_CONVEYOR && kind != MK_TRANSPORTER && kind != MK_INFINITY_BACKPACK {
+    // Only read ev.meta_id when EV_FLAG_ITEM_META confirms an interned item component handle (Marrow #921).
+    if (ev.flags & marrow.EV_FLAG_ITEM_META) != 0u32 && ev.meta_id != 0u32 && ev.meta_id != marrow.META_ID_INVALID && kind != MK_CONVEYOR && kind != MK_TRANSPORTER && kind != MK_INFINITY_BACKPACK {
         let d: IfItemData = read_item_data(ev.meta_id)
         m.energy = clamp_i64(d.energy, 0i64, m.energy_cap)
         if (d.flags & IFF_HAS_FLUIDS) != 0u16 {
@@ -752,8 +748,8 @@ pub fn on_block_break() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
     defer marrow.state_release<StateAnchor>(move lease)
     let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
     let (_, p_cr, sneak) = if ev.player_id != 0u32 { player_state_flags(ev.player_id) } else { (false, false, false) }
-    let creative: bool = p_cr || (ev.flags & EV_CREATIVE) != 0u32
-    let committed: bool = (ev.flags & EV_COMMITTED) != 0u32
+    let creative: bool = p_cr || (ev.flags & marrow.EV_FLAG_CREATIVE) != 0u32
+    let committed: bool = (ev.flags & marrow.EV_FLAG_COMMITTED) != 0u32
 
     if find_machine(sl[0u64].machines.view_of(), pos).is_some() {
         close_sessions_at_pos(mut sl[0u64], pos)

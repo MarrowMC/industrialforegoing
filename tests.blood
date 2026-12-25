@@ -769,21 +769,33 @@ test "pillar_p4_essence_math_snbt_cap_and_industry_ops" {
     let b2: i32 = extractor_breaker_id(BlockCoord { dim: 0i32, x: -3i32, y: 64i32, z: -1i32 })
     assert b1 < 0i32 && b2 < 0i32 && b1 != b2
 
-    // MIT SNBT cap matches WorldWrite.spawn_entity_nbt SNBT_MAX_BYTES = 16384 (#907).
-    assert MAX_MOB_SNBT_BYTES == 16_384u64
+    // MIT SNBT cap matches WorldWrite.spawn_entity_nbt / ENTITY_SAVE_SNBT_MAX_BYTES = 65536 (#918).
+    assert MAX_MOB_SNBT_BYTES == 65_536u64
+    assert marrow.DMG_EX_SUPPRESS_DROPS == (1u32 << 1u32)
     let sim = marrow.sim_new()
     defer std.sync.Shared.release_mutex<marrow.SimState>(move sim)
-    let big_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16_400u64)
-    big_b.push_byte(123u8)
+    // 20 KiB valid SNBT (e.g. villager with full trades / chested mule) MUST now be accepted!
+    let mid_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(20_500u64)
+    mid_b.push_str("{Note:\"")
+    let m: u64 = 0u64
+    while m < 20_000u64 { mid_b.push_byte(97u8); m += 1u64 }
+    mid_b.push_str("\"}")
+    let mid_v: Vec<u8> = std.bytes.Bytes.into_vec(move mid_b)
+    let .Ok { value: mid_s } = (try std.text.from_utf8_slice(mid_v.view_of())) else { assert false; return }
+    let mid_mob: ai.EntityId = ai.EntityId { bits: 9000u64 }
+    marrow.sim_set_entity_nbt(sim, mid_mob, mid_s)
+    // >64 KiB SNBT MUST still fail closed without voiding the mob!
+    let big_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65_600u64)
+    big_b.push_str("{Note:\"")
     let k: u64 = 0u64
-    while k < 16_390u64 { big_b.push_byte(97u8); k += 1u64 }
-    big_b.push_byte(125u8)
+    while k < 65_540u64 { big_b.push_byte(97u8); k += 1u64 }
+    big_b.push_str("\"}")
     let big_v: Vec<u8> = std.bytes.Bytes.into_vec(move big_b)
     let .Ok { value: big_s } = (try std.text.from_utf8_slice(big_v.view_of())) else { assert false; return }
     let huge_mob: ai.EntityId = ai.EntityId { bits: 9001u64 }
     marrow.sim_set_entity_nbt(sim, huge_mob, big_s)
     provide { marrow.SimHost(sim) } {
-        // Must refuse cleanly instead of capturing an un-spawnable >16 KiB mob!
+        assert capture_entity_snbt(mid_mob).is_some()
         assert capture_entity_snbt(huge_mob).is_none()
         assert marrow.WorldWrite.set_block_destroy_progress(0i32, b1, -4i32, 64i32, -1i32, 5i32)
         assert marrow.WorldWrite.set_block_destroy_progress(0i32, b1, -4i32, 64i32, -1i32, -1i32)

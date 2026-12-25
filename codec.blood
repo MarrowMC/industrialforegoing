@@ -15,8 +15,8 @@ priv const MAX_SAVE_EXTRACTIONS: u32 = 4_096u32
 priv const MAX_SAVE_PENDING_DROPS: u32 = 4_096u32
 priv const MAX_SAVE_META_BLOBS: u32 = 8_192u32
 priv const MAX_NAME_BYTES: u64 = 96u64
-/// Maximum captured mob SNBT byte length stored in `COMP_KEY_IF_MOB_SNBT` (matches `WorldWrite.spawn_entity_nbt` `SNBT_MAX_BYTES = 16384`, Marrow #907).
-pub const MAX_MOB_SNBT_BYTES: u64 = 16_384u64
+/// Maximum captured mob SNBT byte length stored in `COMP_KEY_IF_MOB_SNBT` (matches `WorldWrite.spawn_entity_nbt` / `ENTITY_SAVE_SNBT_MAX_BYTES = 65536`, Marrow #918).
+pub const MAX_MOB_SNBT_BYTES: u64 = marrow.ENTITY_SAVE_SNBT_MAX_BYTES
 
 // `IfItemData.flags` bits
 /// Infinity item: `can_charge` is `false` when set (default = can charge).
