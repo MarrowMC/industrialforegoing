@@ -1,0 +1,1459 @@
+{
+  "version": 1,
+  "id": "02_ultrawide_1440p",
+  "title": "Industrial Foregoing: Ultrawide 3440x1440 (guiScale 3) Showcase & GUI Check",
+  "description": "Verifies factory overview, 11 fluids, 3D laser beams, Dissolution Chamber GUI + Sided I/O drawer, and Config screen alignment on 3440x1440 guiScale 3.",
+  "mods": [
+    "industrialforegoing"
+  ],
+  "mc_versions": [
+    "26.4.1"
+  ],
+  "strict_input": true,
+  "strict_logs": true,
+  "max_unloaded_server_data": 0,
+  "allow_log_patterns": [
+    "Failed to fetch user properties",
+    "Failed to fetch Realms feature flags",
+    "loader_get_json: Failed to open JSON file",
+    "MinecraftClientHttpException[type=HTTP_ERROR, status=401, response=ErrorResponse[path=/player/attributes",
+    "MinecraftClientHttpException[type=HTTP_ERROR, status=401, response=null]",
+    "Command failed (result=0):",
+    "HOOK_REENTRY_SKIPPED"
+  ],
+  "seed": "0x6D6172726F77",
+  "seed_u64": 120265299357559,
+  "viewport": [
+    3440,
+    1440
+  ],
+  "gui_scale": 3,
+  "env": {
+    "ALSOFT_DRIVERS": "null"
+  },
+  "options": {
+    "tutorialStep": "none",
+    "narrator": 0,
+    "soundCategory_master": 0,
+    "soundCategory_music": 0,
+    "guiScale": 3,
+    "overrideWidth": 3440,
+    "overrideHeight": 1440,
+    "renderClouds": "false",
+    "graphicsMode": 1,
+    "bobView": false,
+    "fov": 70,
+    "gamma": 0.5,
+    "pauseOnLostFocus": false
+  },
+  "world": {
+    "name": "if_e2e_02",
+    "preset": "superflat",
+    "mode": "creative",
+    "cheats": true,
+    "time": 6000,
+    "weather": "clear"
+  },
+  "preamble": [
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule send_command_feedback false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule command_block_output false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule show_advancement_messages false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule advance_time false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule advance_weather false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule spawn_mobs false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule spawn_phantoms false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule spawn_wandering_traders false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule spawn_patrols false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule block_drops true"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/time set 6000"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/difficulty peaceful"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/clear @p"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/kill @e[type=!minecraft:player]"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "fill_blocks",
+        "min": [
+          -24,
+          62,
+          -24
+        ],
+        "max": [
+          24,
+          63,
+          24
+        ],
+        "id": "minecraft:smooth_stone"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "fill_blocks",
+        "min": [
+          -24,
+          64,
+          -24
+        ],
+        "max": [
+          24,
+          78,
+          24
+        ],
+        "id": "minecraft:air"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    }
+  ],
+  "steps": [
+    {
+      "type": "wait_state",
+      "field": "client.ready",
+      "value": true,
+      "timeout_ms": 30000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 6
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill -11 63 3 11 63 5 minecraft:polished_deepslate"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -10 63 4 industrialforegoing:latex[level=0]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -8 63 4 industrialforegoing:meat[level=0]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -6 63 4 industrialforegoing:sewage[level=0]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -4 63 4 industrialforegoing:essence[level=0]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -2 63 4 industrialforegoing:sludge[level=0]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 0 63 4 industrialforegoing:pink_slime[level=0]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 2 63 4 industrialforegoing:biofuel[level=0]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 4 63 4 industrialforegoing:ether_gas[level=0]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 6 63 4 industrialforegoing:raw_ore_meat[level=0]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 8 63 4 industrialforegoing:fermented_ore_meat[level=0]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 10 63 4 industrialforegoing:milk[level=0]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -10 64 0 industrialforegoing:machine_frame_pity"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -9 64 0 industrialforegoing:machine_frame_simple"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -8 64 0 industrialforegoing:machine_frame_advanced"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -7 64 0 industrialforegoing:machine_frame_supreme"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -6 64 0 industrialforegoing:pink_slime_block"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -4 64 0 industrialforegoing:fluid_extractor[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -3 64 0 industrialforegoing:latex_processing_unit[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -2 64 0 industrialforegoing:dissolution_chamber[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -1 64 0 industrialforegoing:pitiful_generator[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 0 64 0 industrialforegoing:bioreactor[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 1 64 0 industrialforegoing:biofuel_generator[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 2 64 0 industrialforegoing:material_stonework_factory[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 3 64 0 industrialforegoing:dye_mixer[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 4 64 0 industrialforegoing:resourceful_furnace[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 5 64 0 industrialforegoing:washing_factory[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 6 64 0 industrialforegoing:fermentation_station[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 7 64 0 industrialforegoing:fluid_sieving_machine[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 8 64 0 industrialforegoing:hydroponic_bed"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 9 64 0 industrialforegoing:simulated_hydroponic_bed"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 10 64 0 industrialforegoing:infinity_charger[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill -4 64 -1 -4 66 -1 minecraft:acacia_log[axis=y]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 8 65 0 minecraft:wheat[age=7]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 11 64 0 industrialforegoing:infinity_backpack_block[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -4 64 -5 minecraft:polished_deepslate"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -4 65 -5 industrialforegoing:ore_laser_base"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -6 65 -5 industrialforegoing:laser_drill[facing=west]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -2 65 -5 industrialforegoing:laser_drill[facing=east]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -4 65 -7 industrialforegoing:laser_drill[facing=north]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -4 65 -3 industrialforegoing:laser_drill[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 4 64 -5 industrialforegoing:mycelial_reactor[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 1 64 -7 industrialforegoing:mycelial_furnace[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 2 64 -7 industrialforegoing:mycelial_slimey[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 3 64 -7 industrialforegoing:mycelial_culinary[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 4 64 -7 industrialforegoing:mycelial_potion[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 5 64 -7 industrialforegoing:mycelial_disenchantment[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 6 64 -7 industrialforegoing:mycelial_ender[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 7 64 -7 industrialforegoing:mycelial_explosive[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 8 64 -7 industrialforegoing:mycelial_frosty[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 1 65 -7 industrialforegoing:mycelial_halitosis[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 2 65 -7 industrialforegoing:mycelial_magma[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 3 65 -7 industrialforegoing:mycelial_pink[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 4 65 -7 industrialforegoing:mycelial_netherstar[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 5 65 -7 industrialforegoing:mycelial_death[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 6 65 -7 industrialforegoing:mycelial_rocket[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 7 65 -7 industrialforegoing:mycelial_crimed[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 8 65 -7 industrialforegoing:mycelial_meatallurgic[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 0 64 -3 industrialforegoing:conveyor[facing=east,type=flat]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 1 64 -3 industrialforegoing:conveyor[facing=east,type=up]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 2 64 -3 minecraft:polished_deepslate"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 2 65 -3 industrialforegoing:conveyor[facing=east,type=flat_fast]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 3 64 -3 minecraft:polished_deepslate"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 3 65 -3 industrialforegoing:conveyor[facing=east,type=flat_fast]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 4 64 -3 industrialforegoing:conveyor[facing=east,type=down]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 5 64 -3 industrialforegoing:conveyor[facing=east,type=flat]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -12 64 -10 industrialforegoing:plant_gatherer[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -11 64 -10 industrialforegoing:sewer[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -10 64 -10 industrialforegoing:sewage_composter[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -9 64 -10 industrialforegoing:plant_fertilizer[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -8 64 -10 industrialforegoing:plant_sower[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -7 64 -10 industrialforegoing:mob_slaughter_factory[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -6 64 -10 industrialforegoing:animal_rancher[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -5 64 -10 industrialforegoing:animal_feeder[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -4 64 -10 industrialforegoing:animal_baby_separator[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -3 64 -10 industrialforegoing:mob_crusher[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -2 64 -10 industrialforegoing:wither_builder[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -1 64 -10 industrialforegoing:sludge_refiner[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 0 64 -10 industrialforegoing:water_condensator[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 1 64 -10 industrialforegoing:mechanical_dirt[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 2 64 -10 industrialforegoing:block_placer[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 3 64 -10 industrialforegoing:block_breaker[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 4 64 -10 industrialforegoing:fluid_collector[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 5 64 -10 industrialforegoing:fluid_placer[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 6 64 -10 industrialforegoing:spores_recreator[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 7 64 -10 industrialforegoing:potion_brewer[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 8 64 -10 industrialforegoing:stasis_chamber[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 9 64 -10 industrialforegoing:mob_detector[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 10 64 -10 industrialforegoing:enchantment_sorter[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 11 64 -10 industrialforegoing:enchantment_applicator[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 12 64 -10 industrialforegoing:enchantment_extractor[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 13 64 -10 industrialforegoing:enchantment_factory[facing=south]"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -12 64 -12 industrialforegoing:mob_duplicator"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -11 64 -12 industrialforegoing:marine_fisher"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -10 64 -12 industrialforegoing:fluid_laser_base"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 20
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "teleport",
+        "pos": [
+          0.5,
+          68,
+          10.5
+        ],
+        "yaw": 180,
+        "pitch": 22,
+        "dim": 0
+      },
+      "phase": "play"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 6
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "01_overview_1440p.png",
+      "phase": "play"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "01_overview_1440p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p hotbar.0 with industrialforegoing:pink_slime_bucket 1"
+      },
+      "phase": "setup"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "teleport",
+        "pos": [
+          -1.5,
+          64,
+          2.2
+        ],
+        "yaw": 180,
+        "pitch": 32,
+        "dim": 0
+      },
+      "phase": "play"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "select_hotbar",
+        "slot": 0
+      },
+      "phase": "play"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 6
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 573,
+        "y": 240,
+        "button": 1,
+        "action": "tap",
+        "space": "gui"
+      },
+      "phase": "play"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.synth_queue_len",
+      "value": 0,
+      "timeout_ms": 8000,
+      "poll_ms": 20
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 5
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "select_hotbar",
+        "slot": 8
+      },
+      "phase": "play"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 6
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 573,
+        "y": 240,
+        "button": 1,
+        "action": "tap",
+        "space": "gui"
+      },
+      "phase": "play"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.synth_queue_len",
+      "value": 0,
+      "timeout_ms": 8000,
+      "poll_ms": 20
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 5
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.marrow_screen_open",
+      "value": true,
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 5
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 694,
+        "y": 182,
+        "button": 0,
+        "action": "tap",
+        "space": "gui"
+      },
+      "phase": "play"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "02_dissolution_gui_1440p.png",
+      "phase": "play"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "02_dissolution_gui_1440p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Escape",
+        "action": "tap"
+      },
+      "phase": "play"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": null,
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Slash",
+        "action": "tap"
+      },
+      "phase": "cfg"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "type_text",
+        "text": "industrialforegoing config"
+      },
+      "phase": "cfg"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Enter",
+        "action": "tap"
+      },
+      "phase": "cfg"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.marrow_screen_open",
+      "value": true,
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "03_config_gui_1440p.png",
+      "phase": "cfg"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "03_config_gui_1440p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Escape",
+        "action": "tap"
+      },
+      "phase": "cfg"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": null,
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 6
+      }
+    }
+  ],
+  "assertions": [
+    {
+      "type": "state_eq",
+      "field": "mc_version",
+      "value": "26.4.1"
+    },
+    {
+      "type": "state_eq",
+      "field": "trap_count",
+      "value": 0
+    },
+    {
+      "type": "state_eq",
+      "field": "quarantined_count",
+      "value": 0
+    }
+  ]
+}

@@ -1,0 +1,145 @@
+namespace industrialforegoing
+
+// `HOOK_ITEM_TOOLTIP` handler for addons, Infinity tools, Meat Feeder,
+// Mob Imprisonment Tool, Machine Settings Copier, Hydroponic Simulation Processor,
+// ore-meat buckets, machine frame rarity labels, and preserved dropped-machine data.
+
+/// Appends Industrial Foregoing tooltip lines for `ctx`.
+pub fn render_item_tooltip(ctx: marrow.TooltipContext) needs { marrow.Ui, marrow.WorldRead } {
+    if ctx.kind != marrow.TOOLTIP_KIND_LINES { return }
+    let lines: Vec<(str, u32)> = Vec.new<(str, u32)>()
+    append_if_tooltip_lines(ctx.item_hash, ctx.meta_id, mut lines)
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let _ = marrow.Ui.tooltip_add_line(lines[i].0, lines[i].1, 0u8)
+        i += 1u64
+    }
+}
+
+/// Collects Industrial Foregoing tooltip `(text, rgba)` lines for `(ih, mid)`.
+pub fn append_if_tooltip_lines(ih: u64, mid: u32, mut out: Vec<(str, u32)>) needs { marrow.WorldRead } {
+    let gray: u32 = 0xAAAA_AAFFu32
+    let gold: u32 = 0xFFAA_00FFu32
+    let green: u32 = 0x55FF_55FFu32
+    let aqua: u32 = 0x55FF_FFFFu32
+    let purple: u32 = 0xFF55_FFFFu32
+
+    // Machine frame tier tags (matching upstream CustomRarity)
+    if ih == if_hash("machine_frame_pity") {
+        out.push(("Tier: Pity", green)); return
+    }
+    if ih == if_hash("machine_frame_simple") {
+        out.push(("Tier: Simple", aqua)); return
+    }
+    if ih == if_hash("machine_frame_advanced") {
+        out.push(("Tier: Advanced", purple)); return
+    }
+    if ih == if_hash("machine_frame_supreme") {
+        out.push(("Tier: Supreme", gold)); return
+    }
+
+    // Addons
+    let (ak, av) = addon_info(ih)
+    if ak == 1u8 { out.push(("Extra Range: +${av}", gray)); return }
+    if ak == 2u8 { out.push(("Speed: +${av * 100i32}%", gray)); return }
+    if ak == 3u8 { out.push(("Efficiency: -${av * 10i32}%", gray)); return }
+    if ak == 4u8 { out.push(("Processing: x${av + 1i32}", gray)); return }
+
+    // Meat Feeder
+    if ih == if_hash("meat_feeder") {
+        let d: IfItemData = read_item_data(mid)
+        out.push(("${d.fluid_mb} / ${MEAT_FEEDER_CAP} mB of Liquid Meat", gold))
+        out.push(("Auto-feeds when hungry (400 mB)", gray))
+        return
+    }
+
+    // Mob Imprisonment Tool
+    if ih == if_hash("mob_imprisonment_tool") {
+        let d: IfItemData = read_item_data(mid)
+        if (d.flags & IFF_HAS_MOB) != 0u16 {
+            out.push(("Entity: ${d.mob_name}", gold))
+            out.push(("Health: ${d.mob_hp} / ${d.mob_max_hp}", green))
+            if (d.flags & IFF_MOB_BABY) != 0u16 {
+                out.push(("Baby", aqua))
+            }
+        } else {
+            out.push(("Empty (RMB a mob to capture)", gray))
+        }
+        return
+    }
+
+    // Machine Settings Copier
+    if ih == if_hash("machine_settings_copier") {
+        let d: IfItemData = read_item_data(mid)
+        if (d.flags & IFF_HAS_SETTINGS) != 0u16 {
+            out.push(("Settings stored (RMB to paste)", green))
+        } else {
+            out.push(("Sneak-RMB a machine to copy", gray))
+        }
+        return
+    }
+
+    // Hydroponic Simulation Processor
+    if ih == if_hash("hydroponic_simulation_processor") {
+        let d: IfItemData = read_item_data(mid)
+        if (d.flags & IFF_HAS_SIM) != 0u16 {
+            let ec: i32 = hydro_efficiency_centi(d.sim_execs)
+            out.push(("Executions: ${d.sim_execs}", gold))
+            out.push(("Efficiency: ${ec / 100i32}.${ec % 100i32}", aqua))
+        } else {
+            out.push(("Simulating: Nothing", gray))
+        }
+        return
+    }
+
+    // Ore-meat buckets
+    if ih == if_hash("raw_ore_meat_bucket") || ih == if_hash("fermented_ore_meat_bucket") {
+        let d: IfItemData = read_item_data(mid)
+        let lbl: str = ore_meat_label(d.ore_tag)
+        if !lbl.is_empty() { out.push(("Ore: ${lbl}", gold)) }
+        return
+    }
+
+    // Infinity items
+    if is_infinity_item(ih) {
+        let d: IfItemData = read_item_data(mid)
+        let unlocked: u8 = infinity_tier_for_power(d.energy)
+        let sel: u8 = if d.selected_tier > unlocked { unlocked } else { d.selected_tier }
+        let tcol: u32 = (infinity_tier_rgb(unlocked) << 8u32) | 0xFFu32
+        out.push(("Tier: ${infinity_tier_name(unlocked)} (Active: ${infinity_tier_name(sel)})", tcol))
+        let next_s: str = if unlocked >= TIER_ARTIFACT { "MAX" } else { fmt_compact_i64(infinity_tier_power(unlocked + 1u8)) }
+        out.push(("Power: ${fmt_compact_i64(d.energy)} / ${next_s} FE", gold))
+        out.push(("Biofuel: ${d.fluid_mb} / ${INFINITY_FUEL_CAP} mB", purple))
+        let chg: bool = (d.flags & IFF_NO_CHARGE) == 0u16
+        out.push((if chg { "Can Charge: Enabled" } else { "Can Charge: Disabled" }, gray))
+        if ih == if_hash("infinity_drill") {
+            let sz: i32 = sel.to_i32() * 2i32 + 1i32
+            out.push(("Area: ${sz}x${sz} (Sneak-RMB for GUI)", aqua))
+        } else if ih == if_hash("infinity_hammer") {
+            out.push(("Beheading: ${d.sub_a}", aqua))
+        } else if ih == if_hash("infinity_trident") {
+            out.push(("Loyalty: ${d.sub_a} | Riptide: ${d.sub_b}", aqua))
+        } else if ih == if_hash("infinity_launcher") {
+            let pn: str = if d.sub_a == 1u8 { "Capture" } else if d.sub_a == 2u8 { "Explosive" } else { "Release" }
+            out.push(("Action: ${pn}", aqua))
+        } else if ih == if_hash("infinity_backpack") {
+            out.push(("Slot Cap: ${fmt_compact_i64(backpack_slot_cap(unlocked).to_i64())}", aqua))
+            out.push((if (d.flags & IFF_MAGNET) != 0u16 { "Magnet: ON" } else { "Magnet: OFF" }, gray))
+        } else if ih == if_hash("infinity_nuke") {
+            out.push(("Radius: ${nuke_radius_for_tier(sel, 64i32)} blocks", gold))
+        }
+        return
+    }
+
+    // Preserved machine energy/fluids when broken
+    if mid != 0u32 && machine_kind_for_block(ih) != MK_NONE {
+        let d: IfItemData = read_item_data(mid)
+        if d.energy > 0i64 {
+            out.push(("Stored: ${fmt_compact_i64(d.energy)} FE", gold))
+        }
+        if (d.flags & IFF_HAS_FLUIDS) != 0u16 {
+            if d.fa_mb > 0i32 { out.push(("${fluid_display_name(d.fa_hash)}: ${d.fa_mb} mB", aqua)) }
+            if d.fb_mb > 0i32 { out.push(("${fluid_display_name(d.fb_hash)}: ${d.fb_mb} mB", aqua)) }
+        }
+    }
+}

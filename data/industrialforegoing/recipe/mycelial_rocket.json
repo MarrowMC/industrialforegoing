@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "B": "minecraft:gunpowder",
+    "C": "minecraft:paper",
+    "M": "#industrialforegoing:machine_frame/advanced",
+    "R": "minecraft:redstone"
+  },
+  "pattern": [
+    "BBB",
+    "BCB",
+    "RMR"
+  ],
+  "result": {
+    "id": "industrialforegoing:mycelial_rocket"
+  }
+}

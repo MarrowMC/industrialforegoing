@@ -1,0 +1,140 @@
+namespace industrialforegoing
+
+// Persistent `.bcfg` configuration for Industrial Foregoing (26.1.2-3.7.5).
+// Never stores transient UI or screen state.
+
+/// Runtime configuration for Industrial Foregoing machines, items, and rendering.
+@derive(Copy, Eq)
+pub struct IfConfig {
+    /// When `true`, machines operate without consuming FE (useful for creative testing/sandboxes; default `false`).
+    pub free_energy: bool
+    /// `MobImprisonmentToolConfig.onlyOwnerCanCapture` (default `false`).
+    pub only_owner_can_capture: bool
+    /// `MobDuplicatorConfig.exactCopy` default (default `false`).
+    pub duplicator_exact_copy: bool
+    /// `MobDuplicatorConfig.essenceNeeded` mB per HP (default `12`).
+    pub duplicator_essence_per_hp: i32
+    /// `MobCrusherConfig.attackDamage` (default `75`).
+    pub mob_crusher_damage: i32
+    /// `AnimalFeederConfig.maxAnimalInTheArea` (default `35`).
+    pub max_animals_in_area: i32
+    /// `EnchantmentApplicatorConfig.ignoreEnchantMaxLevels` (default `true`).
+    pub ignore_enchant_max_levels: bool
+    /// `StasisChamberConfig.disableBossBars` (default `true`).
+    pub disable_boss_bars: bool
+    /// `OreLaserBaseConfig.catalystModifier` weight multiplier per matching lens (default `8`).
+    pub catalyst_modifier: i32
+    /// `PitifulGeneratorConfig.powerPerTick` FE/t (default `30`).
+    pub pitiful_fe_t: i32
+    /// `BiofuelGeneratorConfig.powerPerTick` FE/t (default `160`).
+    pub biofuel_fe_t: i32
+    /// `MycelialReactor` output FE/t when all 16 Mycelial generators are active (default `25_000_000`).
+    pub mycelial_reactor_fe_t: i32
+    /// `SimulatedHydroponicBedConfig.chanceToIncreaseExecutions` in percent (default `10` = 0.10).
+    pub sim_hydro_inc_pct: i32
+    /// Whether `infinity_nuke` is allowed to carve terrain (default `true`).
+    pub nuke_enabled: bool
+    /// Maximum allowed `infinity_nuke` blast radius in blocks (default `32`, max `64`).
+    pub nuke_max_radius: i32
+    /// Client: render 3D working-area wireframes for toggled machines (default `true`).
+    pub render_working_areas: bool
+    /// Client: render 3D Laser Drill and Mycelial Reactor beams (default `true`).
+    pub render_laser_beams: bool
+    /// Client: render Infinity Drill AoE wireframe preview while held (default `true`).
+    pub render_drill_outline: bool
+}
+
+/// Returns default upstream-matching `IfConfig`.
+@budget(max_heap_allocs: 0)
+pub fn config_default() -> IfConfig {
+    IfConfig {
+        free_energy: false,
+        only_owner_can_capture: false,
+        duplicator_exact_copy: false,
+        duplicator_essence_per_hp: 12i32,
+        mob_crusher_damage: 75i32,
+        max_animals_in_area: 35i32,
+        ignore_enchant_max_levels: true,
+        disable_boss_bars: true,
+        catalyst_modifier: 8i32,
+        pitiful_fe_t: 30i32,
+        biofuel_fe_t: 160i32,
+        mycelial_reactor_fe_t: 25_000_000i32,
+        sim_hydro_inc_pct: 10i32,
+        nuke_enabled: true,
+        nuke_max_radius: 32i32,
+        render_working_areas: true,
+        render_laser_beams: true,
+        render_drill_outline: true,
+    }
+}
+
+priv fn cfg_bool(key: str, def: bool) -> bool needs { marrow.Save } {
+    let raw: str = marrow.Save.cfg_get(key, if def { "true" } else { "false" })
+    let t: str = raw.trim()
+    if t == "true" || t == "1" { return true }
+    if t == "false" || t == "0" { return false }
+    def
+}
+
+priv fn cfg_i32(key: str, def: i32, lo: i32, hi: i32) -> i32 needs { marrow.Save } {
+    let raw: str = marrow.Save.cfg_get(key, "${def}")
+    let parsed: i64 = std.num.parse_i64(raw.trim()) ?? def.to_i64()
+    if parsed < lo.to_i64() { return lo }
+    if parsed > hi.to_i64() { return hi }
+    parsed.to_i32()
+}
+
+priv fn set_bool(key: str, v: bool) needs { marrow.Save } {
+    marrow.Save.cfg_set(key, if v { "true" } else { "false" })
+}
+
+priv fn set_i32(key: str, v: i32) needs { marrow.Save } {
+    marrow.Save.cfg_set(key, "${v}")
+}
+
+/// Loads and clamps `IfConfig` from `marrow.Save`.
+pub fn config_load() -> IfConfig needs { marrow.Save } {
+    let c: IfConfig = config_default()
+    c.free_energy = cfg_bool("industrialforegoing.freeEnergy", false)
+    c.only_owner_can_capture = cfg_bool("industrialforegoing.onlyOwnerCanCapture", false)
+    c.duplicator_exact_copy = cfg_bool("industrialforegoing.duplicatorExactCopy", false)
+    c.duplicator_essence_per_hp = cfg_i32("industrialforegoing.duplicatorEssencePerHp", 12i32, 1i32, 1000i32)
+    c.mob_crusher_damage = cfg_i32("industrialforegoing.mobCrusherDamage", 75i32, 1i32, 10000i32)
+    c.max_animals_in_area = cfg_i32("industrialforegoing.maxAnimalsInArea", 35i32, 2i32, 256i32)
+    c.ignore_enchant_max_levels = cfg_bool("industrialforegoing.ignoreEnchantMaxLevels", true)
+    c.disable_boss_bars = cfg_bool("industrialforegoing.disableBossBars", true)
+    c.catalyst_modifier = cfg_i32("industrialforegoing.catalystModifier", 8i32, 1i32, 64i32)
+    c.pitiful_fe_t = cfg_i32("industrialforegoing.pitifulFePerTick", 30i32, 1i32, 10000i32)
+    c.biofuel_fe_t = cfg_i32("industrialforegoing.biofuelFePerTick", 160i32, 1i32, 100000i32)
+    c.mycelial_reactor_fe_t = cfg_i32("industrialforegoing.mycelialReactorFePerTick", 25_000_000i32, 1000i32, 100_000_000i32)
+    c.sim_hydro_inc_pct = cfg_i32("industrialforegoing.simHydroIncreasePct", 10i32, 0i32, 100i32)
+    c.nuke_enabled = cfg_bool("industrialforegoing.nukeEnabled", true)
+    c.nuke_max_radius = cfg_i32("industrialforegoing.nukeMaxRadius", 32i32, 1i32, 64i32)
+    c.render_working_areas = cfg_bool("industrialforegoing.renderWorkingAreas", true)
+    c.render_laser_beams = cfg_bool("industrialforegoing.renderLaserBeams", true)
+    c.render_drill_outline = cfg_bool("industrialforegoing.renderDrillOutline", true)
+    c
+}
+
+/// Persists `c` to `marrow.Save`.
+pub fn config_save(c: IfConfig) needs { marrow.Save } {
+    set_bool("industrialforegoing.freeEnergy", c.free_energy)
+    set_bool("industrialforegoing.onlyOwnerCanCapture", c.only_owner_can_capture)
+    set_bool("industrialforegoing.duplicatorExactCopy", c.duplicator_exact_copy)
+    set_i32("industrialforegoing.duplicatorEssencePerHp", c.duplicator_essence_per_hp)
+    set_i32("industrialforegoing.mobCrusherDamage", c.mob_crusher_damage)
+    set_i32("industrialforegoing.maxAnimalsInArea", c.max_animals_in_area)
+    set_bool("industrialforegoing.ignoreEnchantMaxLevels", c.ignore_enchant_max_levels)
+    set_bool("industrialforegoing.disableBossBars", c.disable_boss_bars)
+    set_i32("industrialforegoing.catalystModifier", c.catalyst_modifier)
+    set_i32("industrialforegoing.pitifulFePerTick", c.pitiful_fe_t)
+    set_i32("industrialforegoing.biofuelFePerTick", c.biofuel_fe_t)
+    set_i32("industrialforegoing.mycelialReactorFePerTick", c.mycelial_reactor_fe_t)
+    set_i32("industrialforegoing.simHydroIncreasePct", c.sim_hydro_inc_pct)
+    set_bool("industrialforegoing.nukeEnabled", c.nuke_enabled)
+    set_i32("industrialforegoing.nukeMaxRadius", c.nuke_max_radius)
+    set_bool("industrialforegoing.renderWorkingAreas", c.render_working_areas)
+    set_bool("industrialforegoing.renderLaserBeams", c.render_laser_beams)
+    set_bool("industrialforegoing.renderDrillOutline", c.render_drill_outline)
+}

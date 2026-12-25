@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "facing=east": {
+      "model": "industrialforegoing:block/mob_detector",
+      "y": 90
+    },
+    "facing=north": {
+      "model": "industrialforegoing:block/mob_detector"
+    },
+    "facing=south": {
+      "model": "industrialforegoing:block/mob_detector",
+      "y": 180
+    },
+    "facing=west": {
+      "model": "industrialforegoing:block/mob_detector",
+      "y": 270
+    }
+  }
+}

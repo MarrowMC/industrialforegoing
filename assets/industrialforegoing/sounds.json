@@ -1,0 +1,29 @@
+{
+  "nuke_arming": {
+    "subtitle": "industrialforegoing.subtitle.nuke_arming",
+    "sounds": [
+      {
+        "name": "industrialforegoing:nuke_arming",
+        "stream": false
+      }
+    ]
+  },
+  "nuke_charging": {
+    "subtitle": "industrialforegoing.subtitle.nuke_charging",
+    "sounds": [
+      {
+        "name": "industrialforegoing:nuke_charging",
+        "stream": true
+      }
+    ]
+  },
+  "nuke_explosion": {
+    "subtitle": "industrialforegoing.subtitle.nuke_explosion",
+    "sounds": [
+      {
+        "name": "industrialforegoing:nuke_explosion",
+        "stream": true
+      }
+    ]
+  }
+}

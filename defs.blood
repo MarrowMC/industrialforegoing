@@ -1,0 +1,508 @@
+namespace industrialforegoing
+
+// Declarative `MCNT` v1 content registration for Industrial Foregoing 26.1.2-3.7.5 (a7cdb0e1).
+// Auto-harvested by `marrow fuse --compile` via `register_content`.
+//
+// Exact counts:
+// - 7 `TBL_CREATIVE_TAB` entries (core, ag_hus, resource_production, generator, transport, misc, tool)
+// - 71 `TBL_BLOCK` entries (70 with BlockItem + 1 block-only `infinity_backpack_block`)
+// - 11 `TBL_FLUID` + `MFLX` v1 entries (10 upstream fluids + standalone `milk`; each registers a paired `MarrowLiquidBlock` -> 82 blocks)
+// - 144 `TBL_ITEM` entries (70 block items + 10 fluid buckets + 64 standalone items; exact 1:1 with upstream `items/*.json`)
+// - 1 `TBL_ENTITY` (`industrialforegoing:infinity_nuke`, `ENT_NON_LIVING`; `trident_entity` & `launcher_projectile_entity` await `GAP-SW-01`)
+// - 1 `TBL_DAMAGE_TYPE` (`industrialforegoing:mob_slaughter`)
+// - 3 `TBL_SOUND` events (`nuke_arming`, `nuke_charging`, `nuke_explosion`, clean-room MIT/CC0)
+// - 1 `TBL_KEYBIND` (`industrialforegoing:open_backpack`, unbound by default)
+
+priv fn mk_blk(
+    hardness: f32,
+    blast: f32,
+    light: u8,
+    min_tier: u8,
+    tool_mask: u16,
+    layer: u8,
+    flags: u32,
+    state_bits: u16,
+    map_color: u32,
+) -> content.BlockDef {
+    content.BlockDef {
+        id_hash: 0u64,
+        name_off: 0u32,
+        name_len: 0u32,
+        hardness,
+        blast_res: blast,
+        light_level: light,
+        min_tool_tier: min_tier,
+        tool_kind_mask: tool_mask,
+        render_layer: layer,
+        flags,
+        state_bits,
+        model_id: 0u32,
+        loot_table_id: 0u32,
+        map_color,
+    }
+}
+
+priv fn mk_item(
+    max_stack: u16,
+    rarity: u8,
+    category: u8,
+    attack_dmg: f32,
+    attack_speed: f32,
+    mining_speed: f32,
+    harvest_tier: u8,
+    enchantability: u16,
+    energy_cap: u64,
+    flags: u32,
+) -> content.ItemDef {
+    content.ItemDef {
+        id_hash: 0u64,
+        name_off: 0u32,
+        name_len: 0u32,
+        max_stack,
+        durability: 0u32,
+        rarity,
+        category,
+        attack_dmg,
+        attack_speed,
+        mining_speed,
+        harvest_tier,
+        enchantability,
+        armor_slot: content.ARMOR_NONE,
+        armor_pts: 0.0f32,
+        toughness: 0.0f32,
+        knockback_res: 0.0f32,
+        energy_cap,
+        nutrition: 0u16,
+        saturation: 0.0f32,
+        flags,
+        block_id: 0u32,
+        model_id: 0u32,
+        tab_id: content.CREATIVE_TAB_UNASSIGNED,
+    }
+}
+
+priv fn add_tab(mut b: content.ContentPackBuilder, path: str, title_key: str, icon: str, order: u16) {
+    b.add_creative_tab_with_icon(
+        IF_NS, path, title_key,
+        content.CreativeTabDef {
+            id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+            title_off: 0u32, title_len: 0u32,
+            icon_item_id: content.CREATIVE_TAB_ICON_NONE,
+            sort_order: order, flags: 0u16,
+        },
+        IF_NS, icon,
+    )
+}
+
+priv fn add_mach(mut b: content.ContentPackBuilder, path: str, tab: str, state_bits: u16, extra_flags: u32, map_color: u32) {
+    let flags: u32 = content.BLK_REQUIRES_TOOL | content.BLK_OPAQUE | content.BLK_HAS_COMPARATOR | extra_flags
+    b.add_block(IF_NS, path, mk_blk(5.0f32, 6.0f32, 0u8, 0u8, content.TOOL_PICKAXE, content.RENDER_SOLID, flags, state_bits, map_color))
+    let _: bool = b.set_block_sound(IF_NS, path, .Metal)
+    let ex: content.BlockExtras = content.block_extras_default()
+    ex.push_reaction = content.PUSH_IMMOVEABLE
+    let _: bool = b.set_block_extras(IF_NS, path, ex)
+    let idef: content.ItemDef = mk_item(64u16, content.RARITY_COMMON, content.ITEM_BLOCK_ITEM, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u64, 0u32)
+    b.add_item_in_tab(IF_NS, path, idef, IF_NS, tab)
+}
+
+priv fn add_frame(mut b: content.ContentPackBuilder, path: str, rarity: u8, map_color: u32) {
+    let flags: u32 = content.BLK_REQUIRES_TOOL | content.BLK_OPAQUE | content.BLK_TICKLESS
+    b.add_block(IF_NS, path, mk_blk(5.0f32, 6.0f32, 0u8, 0u8, content.TOOL_PICKAXE, content.RENDER_SOLID, flags, 0u16, map_color))
+    let _: bool = b.set_block_sound(IF_NS, path, .Metal)
+    let idef: content.ItemDef = mk_item(64u16, rarity, content.ITEM_BLOCK_ITEM, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u64, 0u32)
+    b.add_item_in_tab(IF_NS, path, idef, IF_NS, "core")
+}
+
+priv fn add_plain(mut b: content.ContentPackBuilder, path: str, tab: str, max_stack: u16, flags: u32) {
+    let idef: content.ItemDef = mk_item(max_stack, content.RARITY_COMMON, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u64, flags)
+    b.add_item_in_tab(IF_NS, path, idef, IF_NS, tab)
+}
+
+priv fn add_if_fluid(
+    mut b: content.ContentPackBuilder,
+    path: str,
+    bucket_path: str,
+    still: str,
+    flow: str,
+    rgba: u32,
+    density: i32,
+    is_gas: bool,
+    no_tint: bool,
+    translucent: bool,
+) {
+    b.add_fluid(IF_NS, path, content.FluidDef {
+        id_hash: 0u64,
+        name_off: 0u32,
+        name_len: 0u32,
+        color_rgba: rgba,
+        density,
+        viscosity: if is_gas { 200u32 } else { 1000u32 },
+        temp_mk: 300_000u32,
+        luminosity: 0u8,
+        is_gas,
+        flags: 0u32,
+        block_id: 0u32,
+        bucket_id: 0u32,
+        tex_still_id: 0u32,
+        tex_flow_id: 0u32,
+    })
+    let fex: content.FluidExtras = content.fluid_extras_default()
+    fex.bucket_hash = if bucket_path == "minecraft:milk_bucket" { id_h("minecraft:milk_bucket") } else { if_hash(bucket_path) }
+    fex.still_tex = still.clone()
+    fex.flow_tex = flow.clone()
+    let fl: u32 = content.MFLX_REPLACEABLE
+        | (if no_tint { content.MFLX_NO_TINT } else { 0u32 })
+        | (if translucent { content.MFLX_TRANSLUCENT } else { 0u32 })
+    fex.flags = fl
+    fex.fog_rgba = rgba
+    fex.fog_start = 0.25f32
+    fex.fog_end = 4.0f32
+    b.set_fluid_extras(IF_NS, path, fex)
+
+    if bucket_path != "minecraft:milk_bucket" {
+        let bdef: content.ItemDef = mk_item(
+            1u16, content.RARITY_COMMON, content.ITEM_BUCKET,
+            0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u64,
+            content.ITEM_CONSUME_USE_CLIENT | content.ITEM_USE_ON_HOOK,
+        )
+        b.add_item_in_tab(IF_NS, bucket_path, bdef, IF_NS, "core")
+        let iex: content.ItemExtras = content.item_extras_empty()
+        iex.craft_remainder = "minecraft:bucket"
+        let _: bool = b.set_item_extras(IF_NS, bucket_path, iex)
+    }
+}
+
+priv fn add_infinity_item(
+    mut b: content.ContentPackBuilder,
+    path: str,
+    cat: u8,
+    dmg: f32,
+    spd: f32,
+    mine_spd: f32,
+    extra_flags: u32,
+    bar_rgb: u32,
+    no_nest: bool,
+) {
+    let fl: u32 = content.ITEM_FIREPROOF | content.ITEM_USE_ON_HOOK | content.ITEM_CONSUME_USE_CLIENT | extra_flags
+        | (if no_nest { content.ITEM_NO_CONTAINER_NEST } else { 0u32 })
+    let idef: content.ItemDef = mk_item(1u16, content.RARITY_EPIC, cat, dmg, spd, mine_spd, 4u8, 15u16, 0x7FFF_FFFF_FFFF_FFFFu64, fl)
+    b.add_item_in_tab(IF_NS, path, idef, IF_NS, "tool")
+    // 4-byte LE `industrialforegoing:bar` (0..=1000 permille) renders cleanly on `snap-a9c13590`
+    // while canonical 9-byte `marrow:energy` is also written for cross-mod interop (see GAP-BG2 0-ABI note).
+    let _: bool = b.set_item_bar(
+        IF_NS, path, COMP_KEY_IF_BAR, "", 1000u32,
+        content.BAR_VIS_ALWAYS, content.BAR_COLOR_FIXED_RGB, bar_rgb, content.BAR_FLAG_ROUND_WIDTH,
+    )
+    let ex: content.ItemExtras = content.item_extras_empty()
+    ex.flags = content.MITX_FLAG_NO_REEQUIP_ANIM
+        | (if no_nest { content.MITX_FLAG_NO_CONTAINER_NEST } else { 0u32 })
+    let _: bool = b.set_item_extras(IF_NS, path, ex)
+}
+
+priv fn add_sound_ev(mut b: content.ContentPackBuilder, path: str, subtitle: str, range: f32) {
+    b.add_sound(IF_NS, path, subtitle, content.SoundDef {
+        id_hash: 0u64,
+        name_off: 0u32,
+        name_len: 0u32,
+        subtitle_off: 0u32,
+        subtitle_len: 0u32,
+        volume: 1.0f32,
+        pitch: 1.0f32,
+        range,
+        flags: 0u32,
+    })
+}
+
+priv fn register_blocks(mut b: content.ContentPackBuilder) {
+    let sf4: u16 = content.STATE_FACING
+    let sf6: u16 = content.STATE_FACING_6
+    let mc: u32 = 0x5A5E_66FFu32
+
+    // Core (8)
+    add_frame(mut b, "machine_frame_pity", content.RARITY_UNCOMMON, 0x7A68_52FFu32)
+    add_frame(mut b, "machine_frame_simple", content.RARITY_RARE, 0x5A8A_9AFFu32)
+    add_frame(mut b, "machine_frame_advanced", content.RARITY_EPIC, 0x9A5A_A8FFu32)
+    add_frame(mut b, "machine_frame_supreme", content.RARITY_EPIC, 0xD4A2_38FFu32)
+
+    // Pink Slime Block (translucent, bouncy; friction 0.8 + sticky piston await GAP-IF-08, skipRendering awaits GAP-RFTB-02)
+    b.add_block(IF_NS, "pink_slime_block", mk_blk(0.0f32, 0.0f32, 0u8, 0u8, 0u16, content.RENDER_TRANSLUCENT, content.BLK_TICKLESS | content.BLK_NO_SUFFOCATE, 0u16, 0xE87A_B8FFu32))
+    let _: bool = b.set_block_sound(IF_NS, "pink_slime_block", .SlimeBlock)
+    let pex: content.BlockExtras = content.block_extras_default()
+    pex.flags = content.MBLX_BOUNCE_SUPPRESS_FALL | content.MBLX_PROPAGATES_SKYLIGHT
+    pex.fall_damage_mult = 0.0f32
+    pex.bounce_living = 1.0f32
+    pex.bounce_other = 0.8f32
+    let _: bool = b.set_block_extras(IF_NS, "pink_slime_block", pex)
+    b.add_item_in_tab(IF_NS, "pink_slime_block", mk_item(64u16, content.RARITY_COMMON, content.ITEM_BLOCK_ITEM, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u64, 0u32), IF_NS, "core")
+
+    add_mach(mut b, "fluid_extractor", "core", sf4, 0u32, mc)
+    add_mach(mut b, "latex_processing_unit", "core", sf4, 0u32, mc)
+    add_mach(mut b, "dissolution_chamber", "core", sf4, 0u32, mc)
+
+    // Agriculture & Husbandry (14)
+    add_mach(mut b, "plant_gatherer", "ag_hus", sf4, 0u32, mc)
+    add_mach(mut b, "sewer", "ag_hus", sf4, 0u32, mc)
+    add_mach(mut b, "sewage_composter", "ag_hus", sf4, 0u32, mc)
+    add_mach(mut b, "plant_fertilizer", "ag_hus", sf4, 0u32, mc)
+    add_mach(mut b, "plant_sower", "ag_hus", sf4, 0u32, mc)
+    add_mach(mut b, "mob_slaughter_factory", "ag_hus", sf4, 0u32, mc)
+    add_mach(mut b, "animal_rancher", "ag_hus", sf4, 0u32, mc)
+    add_mach(mut b, "animal_feeder", "ag_hus", sf4, 0u32, mc)
+    add_mach(mut b, "animal_baby_separator", "ag_hus", sf4, 0u32, mc)
+    add_mach(mut b, "mob_crusher", "ag_hus", sf4, 0u32, mc)
+    add_mach(mut b, "hydroponic_bed", "ag_hus", 0u16, 0u32, 0x4E7A_4AFFu32)
+    add_mach(mut b, "simulated_hydroponic_bed", "ag_hus", 0u16, 0u32, 0x4E7A_4AFFu32)
+    add_mach(mut b, "mob_duplicator", "ag_hus", 0u16, 0u32, mc)
+    add_mach(mut b, "wither_builder", "ag_hus", sf4, 0u32, 0x3A3A_42FFu32)
+
+    // Resource Production (19)
+    add_mach(mut b, "resourceful_furnace", "resource_production", sf4, 0u32, mc)
+    add_mach(mut b, "sludge_refiner", "resource_production", sf4, 0u32, mc)
+    add_mach(mut b, "water_condensator", "resource_production", sf4, 0u32, 0x3D6E_A8FFu32)
+    add_mach(mut b, "mechanical_dirt", "resource_production", sf4, 0u32, 0x5E46_32FFu32)
+    add_mach(mut b, "block_placer", "resource_production", sf6, 0u32, mc)
+    add_mach(mut b, "block_breaker", "resource_production", sf6, 0u32, mc)
+    add_mach(mut b, "fluid_collector", "resource_production", sf6, 0u32, mc)
+    add_mach(mut b, "fluid_placer", "resource_production", sf6, 0u32, mc)
+    add_mach(mut b, "dye_mixer", "resource_production", sf4, 0u32, mc)
+    add_mach(mut b, "spores_recreator", "resource_production", sf4, 0u32, mc)
+    add_mach(mut b, "material_stonework_factory", "resource_production", sf4, 0u32, mc)
+    add_mach(mut b, "marine_fisher", "resource_production", 0u16, 0u32, 0x3D6E_A8FFu32)
+    add_mach(mut b, "potion_brewer", "resource_production", sf4, 0u32, mc)
+    add_mach(mut b, "ore_laser_base", "resource_production", 0u16, 0u32, mc)
+    add_mach(mut b, "laser_drill", "resource_production", sf6, 0u32, mc)
+    add_mach(mut b, "fluid_laser_base", "resource_production", 0u16, 0u32, mc)
+    add_mach(mut b, "washing_factory", "resource_production", sf4, 0u32, mc)
+    add_mach(mut b, "fermentation_station", "resource_production", sf4, 0u32, mc)
+    add_mach(mut b, "fluid_sieving_machine", "resource_production", sf4, 0u32, mc)
+
+    // Generators (20)
+    add_mach(mut b, "pitiful_generator", "generator", sf4, 0u32, mc)
+    add_mach(mut b, "bioreactor", "generator", sf4, 0u32, 0x7A4E_8AFFu32)
+    add_mach(mut b, "biofuel_generator", "generator", sf4, 0u32, 0x7A4E_8AFFu32)
+    add_mach(mut b, "mycelial_reactor", "generator", sf4, 0u32, 0x6A5A_7AFFu32)
+    add_mach(mut b, "mycelial_furnace", "generator", sf4, 0u32, mc)
+    add_mach(mut b, "mycelial_slimey", "generator", sf4, 0u32, mc)
+    add_mach(mut b, "mycelial_culinary", "generator", sf4, 0u32, mc)
+    add_mach(mut b, "mycelial_potion", "generator", sf4, 0u32, mc)
+    add_mach(mut b, "mycelial_disenchantment", "generator", sf4, 0u32, mc)
+    add_mach(mut b, "mycelial_ender", "generator", sf4, 0u32, mc)
+    add_mach(mut b, "mycelial_explosive", "generator", sf4, 0u32, mc)
+    add_mach(mut b, "mycelial_frosty", "generator", sf4, 0u32, mc)
+    add_mach(mut b, "mycelial_halitosis", "generator", sf4, 0u32, mc)
+    add_mach(mut b, "mycelial_magma", "generator", sf4, 0u32, mc)
+    add_mach(mut b, "mycelial_pink", "generator", sf4, 0u32, mc)
+    add_mach(mut b, "mycelial_netherstar", "generator", sf4, 0u32, mc)
+    add_mach(mut b, "mycelial_death", "generator", sf4, 0u32, mc)
+    add_mach(mut b, "mycelial_rocket", "generator", sf4, 0u32, mc)
+    add_mach(mut b, "mycelial_crimed", "generator", sf4, 0u32, mc)
+    add_mach(mut b, "mycelial_meatallurgic", "generator", sf4, 0u32, mc)
+
+    // Transport & Storage (2)
+    b.add_state_prop(IF_NS, "type", "flat,up,down,flat_fast,up_fast,down_fast", content.StatePropSpec {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        values_off: 0u32, values_len: 0u32,
+        kind: content.PROP_ENUM,
+        bit_width: 3u8,
+        value_count: 6u16,
+        min_val: 0i16,
+        default_val: 0u16,
+    })
+    let conv_flags: u32 = content.BLK_SUB_BOX_SHAPE | content.BLK_EMITS_REDSTONE | content.BLK_NO_SUFFOCATE | content.BLK_NO_REDSTONE_CONDUCT
+    b.add_block(IF_NS, "conveyor", mk_blk(2.0f32, 6.0f32, 0u8, 0u8, content.TOOL_PICKAXE, content.RENDER_CUTOUT, conv_flags, sf4, 0x3C3C_42FFu32))
+    let _: bool = b.set_block_sound(IF_NS, "conveyor", .Metal)
+    let _: bool = b.set_block_state_props(IF_NS, "conveyor", [content.id_hash(IF_NS, "type")])
+    let cex: content.BlockExtras = content.block_extras_default()
+    cex.flags = content.MBLX_ENTITY_INSIDE_EVENT | content.MBLX_NEIGHBOR_EVENT | content.MBLX_PROPAGATES_SKYLIGHT
+    cex.push_reaction = content.PUSH_IMMOVEABLE
+    let _: bool = b.set_block_extras(IF_NS, "conveyor", cex)
+    b.add_item_in_tab(IF_NS, "conveyor", mk_item(64u16, content.RARITY_COMMON, content.ITEM_BLOCK_ITEM, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u64, 0u32), IF_NS, "transport")
+
+    let tr_flags: u32 = content.BLK_SUB_BOX_SHAPE | content.BLK_NO_COLLISION | content.BLK_NO_SUFFOCATE | content.BLK_NO_REDSTONE_CONDUCT
+    b.add_block(IF_NS, "transporter", mk_blk(1.5f32, 4.0f32, 0u8, 0u8, content.TOOL_PICKAXE, content.RENDER_CUTOUT, tr_flags, 0u16, 0x4A4A_52FFu32))
+    let _: bool = b.set_block_sound(IF_NS, "transporter", .Metal)
+    let tex: content.BlockExtras = content.block_extras_default()
+    tex.flags = content.MBLX_PROPAGATES_SKYLIGHT
+    tex.push_reaction = content.PUSH_IMMOVEABLE
+    let _: bool = b.set_block_extras(IF_NS, "transporter", tex)
+    b.add_item_in_tab(IF_NS, "transporter", mk_item(64u16, content.RARITY_COMMON, content.ITEM_BLOCK_ITEM, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u64, 0u32), IF_NS, "transport")
+
+    // Misc (7)
+    add_mach(mut b, "stasis_chamber", "misc", sf4, 0u32, mc)
+    add_mach(mut b, "mob_detector", "misc", sf4, content.BLK_EMITS_REDSTONE, mc)
+    add_mach(mut b, "enchantment_sorter", "misc", sf4, 0u32, mc)
+    add_mach(mut b, "enchantment_applicator", "misc", sf4, 0u32, mc)
+    add_mach(mut b, "enchantment_extractor", "misc", sf4, 0u32, mc)
+    add_mach(mut b, "enchantment_factory", "misc", sf4, 0u32, mc)
+    add_mach(mut b, "infinity_charger", "misc", sf4, 0u32, mc)
+
+    // Tool (1, block-only: placed by sneak-RMB with `infinity_backpack`)
+    let bp_flags: u32 = content.BLK_SUB_BOX_SHAPE | content.BLK_HAS_COMPARATOR | content.BLK_NO_SUFFOCATE
+    b.add_block(IF_NS, "infinity_backpack_block", mk_blk(2.0f32, 6.0f32, 0u8, 0u8, content.TOOL_PICKAXE, content.RENDER_CUTOUT, bp_flags, sf4, 0x5A5A_62FFu32))
+    let _: bool = b.set_block_sound(IF_NS, "infinity_backpack_block", .Wool)
+    let bpex: content.BlockExtras = content.block_extras_default()
+    bpex.flags = content.MBLX_PROPAGATES_SKYLIGHT
+    bpex.push_reaction = content.PUSH_IMMOVEABLE
+    bpex.clone_item_hash = if_hash("infinity_backpack")
+    let _: bool = b.set_block_extras(IF_NS, "infinity_backpack_block", bpex)
+}
+
+priv fn register_items(mut b: content.ContentPackBuilder) {
+    let use_on: u32 = content.ITEM_USE_ON_HOOK | content.ITEM_CONSUME_USE_CLIENT
+    // Core items (44)
+    add_plain(mut b, "dryrubber", "core", 64u16, 0u32)
+    add_plain(mut b, "plastic", "core", 64u16, 0u32)
+    add_plain(mut b, "fertilizer", "core", 64u16, use_on)
+    // Note: `pink_slime` shares its ID with the `pink_slime` fluid/MarrowLiquidBlock (see GAP-IF-00).
+    // Set `MITX_FLAG_USE_ITEM_DESC_PREFIX` so its display name resolves to `item.industrialforegoing.pink_slime`.
+    add_plain(mut b, "pink_slime", "core", 64u16, content.ITEM_USE_ON_HOOK)
+    let psex: content.ItemExtras = content.item_extras_empty()
+    psex.flags = content.MITX_FLAG_USE_ITEM_DESC_PREFIX
+    let _: bool = b.set_item_extras(IF_NS, "pink_slime", psex)
+
+    add_plain(mut b, "pink_slime_ingot", "core", 64u16, 0u32)
+    add_plain(mut b, "straw", "core", 1u16, use_on)
+    add_plain(mut b, "machine_settings_copier", "core", 1u16, use_on | content.ITEM_USE_FIRST)
+    add_plain(mut b, "iron_gear", "core", 64u16, 0u32)
+    add_plain(mut b, "gold_gear", "core", 64u16, 0u32)
+    add_plain(mut b, "diamond_gear", "core", 64u16, 0u32)
+
+    // 12 Range addons (tier 0..11, max stack 16)
+    add_plain(mut b, "range_addon_tier_0", "core", 16u16, 0u32)
+    add_plain(mut b, "range_addon_tier_1", "core", 16u16, 0u32)
+    add_plain(mut b, "range_addon_tier_2", "core", 16u16, 0u32)
+    add_plain(mut b, "range_addon_tier_3", "core", 16u16, 0u32)
+    add_plain(mut b, "range_addon_tier_4", "core", 16u16, 0u32)
+    add_plain(mut b, "range_addon_tier_5", "core", 16u16, 0u32)
+    add_plain(mut b, "range_addon_tier_6", "core", 16u16, 0u32)
+    add_plain(mut b, "range_addon_tier_7", "core", 16u16, 0u32)
+    add_plain(mut b, "range_addon_tier_8", "core", 16u16, 0u32)
+    add_plain(mut b, "range_addon_tier_9", "core", 16u16, 0u32)
+    add_plain(mut b, "range_addon_tier_10", "core", 16u16, 0u32)
+    add_plain(mut b, "range_addon_tier_11", "core", 16u16, 0u32)
+
+    // 6 Speed / Efficiency / Processing addons (max stack 16)
+    add_plain(mut b, "speed_addon_tier_1", "core", 16u16, 0u32)
+    add_plain(mut b, "speed_addon_tier_2", "core", 16u16, 0u32)
+    add_plain(mut b, "efficiency_addon_tier_1", "core", 16u16, 0u32)
+    add_plain(mut b, "efficiency_addon_tier_2", "core", 16u16, 0u32)
+    add_plain(mut b, "processing_addon_tier_1", "core", 16u16, 0u32)
+    add_plain(mut b, "processing_addon_tier_2", "core", 16u16, 0u32)
+
+    // 16 Laser lenses (max stack 1, matching upstream LaserLensItem)
+    add_plain(mut b, "white_laser_lens", "core", 1u16, 0u32)
+    add_plain(mut b, "orange_laser_lens", "core", 1u16, 0u32)
+    add_plain(mut b, "magenta_laser_lens", "core", 1u16, 0u32)
+    add_plain(mut b, "light_blue_laser_lens", "core", 1u16, 0u32)
+    add_plain(mut b, "yellow_laser_lens", "core", 1u16, 0u32)
+    add_plain(mut b, "lime_laser_lens", "core", 1u16, 0u32)
+    add_plain(mut b, "pink_laser_lens", "core", 1u16, 0u32)
+    add_plain(mut b, "gray_laser_lens", "core", 1u16, 0u32)
+    add_plain(mut b, "light_gray_laser_lens", "core", 1u16, 0u32)
+    add_plain(mut b, "cyan_laser_lens", "core", 1u16, 0u32)
+    add_plain(mut b, "purple_laser_lens", "core", 1u16, 0u32)
+    add_plain(mut b, "blue_laser_lens", "core", 1u16, 0u32)
+    add_plain(mut b, "brown_laser_lens", "core", 1u16, 0u32)
+    add_plain(mut b, "green_laser_lens", "core", 1u16, 0u32)
+    add_plain(mut b, "red_laser_lens", "core", 1u16, 0u32)
+    add_plain(mut b, "black_laser_lens", "core", 1u16, 0u32)
+
+    // Ag & Husbandry (1)
+    add_plain(mut b, "hydroponic_simulation_processor", "ag_hus", 1u16, 0u32)
+
+    // Transport (10)
+    add_plain(mut b, "conveyor_extraction_upgrade", "transport", 64u16, use_on)
+    add_plain(mut b, "conveyor_insertion_upgrade", "transport", 64u16, use_on)
+    add_plain(mut b, "conveyor_detection_upgrade", "transport", 64u16, use_on)
+    add_plain(mut b, "conveyor_bouncing_upgrade", "transport", 64u16, use_on)
+    add_plain(mut b, "conveyor_dropping_upgrade", "transport", 64u16, use_on)
+    add_plain(mut b, "conveyor_blinking_upgrade", "transport", 64u16, use_on)
+    add_plain(mut b, "conveyor_splitting_upgrade", "transport", 64u16, use_on)
+    add_plain(mut b, "item_transporter_type", "transport", 64u16, use_on | content.ITEM_USE_FIRST)
+    add_plain(mut b, "fluid_transporter_type", "transport", 64u16, use_on | content.ITEM_USE_FIRST)
+    add_plain(mut b, "world_transporter_type", "transport", 64u16, use_on | content.ITEM_USE_FIRST)
+
+    // Tool (9)
+    add_plain(mut b, "meat_feeder", "tool", 1u16, use_on)
+    let _: bool = b.set_item_bar(
+        IF_NS, "meat_feeder", COMP_KEY_IF_BAR, "", 1000u32,
+        content.BAR_VIS_ALWAYS, content.BAR_COLOR_FIXED_RGB, 0x9E4A_3Bu32, content.BAR_FLAG_ROUND_WIDTH,
+    )
+    let mfex: content.ItemExtras = content.item_extras_empty()
+    mfex.flags = content.MITX_FLAG_NO_REEQUIP_ANIM
+    let _: bool = b.set_item_extras(IF_NS, "meat_feeder", mfex)
+
+    add_plain(mut b, "mob_imprisonment_tool", "tool", 1u16, use_on)
+
+    add_infinity_item(mut b, "infinity_drill", content.ITEM_TOOL, 5.0f32, -2.8f32, 12.0f32, 0u32, 0x00A8_FFu32, false)
+    add_infinity_item(mut b, "infinity_saw", content.ITEM_TOOL, 7.0f32, -3.0f32, 12.0f32, 0u32, 0x00A8_FFu32, false)
+    add_infinity_item(mut b, "infinity_hammer", content.ITEM_WEAPON, 10.0f32, -2.4f32, 1.5f32, 0u32, 0x00A8_FFu32, false)
+    add_infinity_item(mut b, "infinity_trident", content.ITEM_WEAPON, 9.0f32, -2.6f32, 1.5f32, 0u32, 0x00A8_FFu32, false)
+    add_infinity_item(mut b, "infinity_backpack", content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u32, 0x00A8_FFu32, true)
+    add_infinity_item(mut b, "infinity_launcher", content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u32, 0x00A8_FFu32, false)
+    add_infinity_item(mut b, "infinity_nuke", content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u32, 0xFFAA_00u32, false)
+}
+
+/// Registers all Industrial Foregoing `MCNT` content definitions into `pack`.
+pub fn register_content(mut pack: content.ContentPackBuilder) {
+    // 7 Creative tabs
+    add_tab(mut pack, "core", "itemGroup.industrialforegoing.core", "plastic", 0u16)
+    add_tab(mut pack, "ag_hus", "itemGroup.industrialforegoing.ag_hus", "plant_sower", 1u16)
+    add_tab(mut pack, "resource_production", "itemGroup.industrialforegoing.resource_production", "water_condensator", 2u16)
+    add_tab(mut pack, "generator", "itemGroup.industrialforegoing.generator", "pitiful_generator", 3u16)
+    add_tab(mut pack, "transport", "itemGroup.industrialforegoing.transport", "conveyor", 4u16)
+    add_tab(mut pack, "misc", "itemGroup.industrialforegoing.misc", "stasis_chamber", 5u16)
+    add_tab(mut pack, "tool", "itemGroup.industrialforegoing.tool", "infinity_drill", 6u16)
+
+    // 71 Blocks (+ 70 block items) + MSH2 shapes
+    register_blocks(mut pack)
+    register_if_shapes(mut pack)
+
+    // 64 Standalone items
+    register_items(mut pack)
+
+    // 11 Fluids (+ 11 paired MarrowLiquidBlocks + 10 IF bucket items; `milk` binds `minecraft:milk_bucket`)
+    add_if_fluid(mut pack, "latex", "latex_bucket", "industrialforegoing:block/fluids/latex_still", "industrialforegoing:block/fluids/latex_flow", 0xE8E2_D0E8u32, 1000i32, false, true, false)
+    add_if_fluid(mut pack, "meat", "meat_bucket", "industrialforegoing:block/fluids/meat_still", "industrialforegoing:block/fluids/meat_flow", 0x9E4A_3BE8u32, 1000i32, false, true, false)
+    add_if_fluid(mut pack, "sewage", "sewage_bucket", "industrialforegoing:block/fluids/sewage_still", "industrialforegoing:block/fluids/sewage_flow", 0x5C44_2CE8u32, 1000i32, false, true, false)
+    add_if_fluid(mut pack, "essence", "essence_bucket", "industrialforegoing:block/fluids/essence_still", "industrialforegoing:block/fluids/essence_flow", 0x6BE0_38C8u32, 1000i32, false, true, true)
+    add_if_fluid(mut pack, "sludge", "sludge_bucket", "industrialforegoing:block/fluids/sludge_still", "industrialforegoing:block/fluids/sludge_flow", 0x2C26_28F0u32, 1000i32, false, true, false)
+    add_if_fluid(mut pack, "pink_slime", "pink_slime_bucket", "industrialforegoing:block/fluids/pink_slime_still", "industrialforegoing:block/fluids/pink_slime_flow", 0xE87A_B8D8u32, 1000i32, false, true, true)
+    add_if_fluid(mut pack, "biofuel", "biofuel_bucket", "industrialforegoing:block/fluids/biofuel_still", "industrialforegoing:block/fluids/biofuel_flow", 0x7A2E_8CD8u32, 1000i32, false, true, true)
+    add_if_fluid(mut pack, "ether_gas", "ether_gas_bucket", "industrialforegoing:block/fluids/ether_gas_still", "industrialforegoing:block/fluids/ether_gas_flow", 0xD8E8_F2B0u32, 0i32, true, true, true)
+    add_if_fluid(mut pack, "raw_ore_meat", "raw_ore_meat_bucket", "industrialforegoing:block/fluids/raw_ore_meat_still", "industrialforegoing:block/fluids/raw_ore_meat_flow", 0x8F3B_32E8u32, 1000i32, false, true, false)
+    add_if_fluid(mut pack, "fermented_ore_meat", "fermented_ore_meat_bucket", "industrialforegoing:block/fluids/ether_gas_still", "industrialforegoing:block/fluids/ether_gas_flow", 0x9B6B_43E8u32, 1000i32, false, false, true)
+    add_if_fluid(mut pack, "milk", "minecraft:milk_bucket", "industrialforegoing:block/fluids/milk_still", "industrialforegoing:block/fluids/milk_flow", 0xF5F5_F0F0u32, 1000i32, false, true, false)
+
+    // 1 Non-living entity: `infinity_nuke` (only 1 ENT_NON_LIVING until GAP-EXP-00 lands)
+    pack.add_entity(IF_NS, "infinity_nuke", content.EntityDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        width: 0.5f32, height: 1.5f32, eye_height: 0.75f32,
+        max_hp: 1.0f32, move_speed: 0.0f32, attack_dmg: 0.0f32, armor: 0.0f32,
+        tracking_range: 128u16, update_interval: 20u8,
+        spawn_group: content.SPAWN_MISC,
+        flags: content.ENT_NON_LIVING | content.ENT_FIRE_IMMUNE | content.ENT_NO_GRAVITY
+            | content.ENT_SAVEABLE | content.ENT_SUMMONABLE,
+        model_id: 0u32,
+    })
+
+    // 1 Damage type: `industrialforegoing:mob_slaughter`
+    pack.add_damage_type(IF_NS, "mob_slaughter", content.DamageTypeDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        exhaustion: 0.0f32, scaling: content.DMG_SCALE_WHEN_LIVING, effects: 0u8, flags: 0u32,
+    })
+
+    // 3 Sound events (fixed-range matching upstream ModuleTool)
+    add_sound_ev(mut pack, "nuke_arming", "industrialforegoing.subtitle.nuke_arming", 16.0f32)
+    add_sound_ev(mut pack, "nuke_charging", "industrialforegoing.subtitle.nuke_charging", 128.0f32)
+    add_sound_ev(mut pack, "nuke_explosion", "industrialforegoing.subtitle.nuke_explosion", 128.0f32)
+
+    // 1 Keybind (unbound by default, matching upstream OPEN_BACKPACK = -1)
+    pack.add_keybind(IF_NS, IF_KB_BACKPACK, "key.industrialforegoing.category", content.KeybindDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        category_off: 0u32, category_len: 0u32,
+        default_key: 0u16, mod_mask: 0u16,
+        context: content.KEYCTX_INGAME,
+        key_type: content.KEYTYPE_KEYBOARD,
+    })
+}

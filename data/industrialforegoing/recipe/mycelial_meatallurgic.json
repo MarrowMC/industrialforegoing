@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "B": "#c:ingots",
+    "C": "industrialforegoing:meat_bucket",
+    "M": "#industrialforegoing:machine_frame/supreme",
+    "R": "minecraft:redstone"
+  },
+  "pattern": [
+    "BBB",
+    "BCB",
+    "RMR"
+  ],
+  "result": {
+    "id": "industrialforegoing:mycelial_meatallurgic"
+  }
+}

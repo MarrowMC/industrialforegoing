@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "facing=east": {
+      "model": "industrialforegoing:block/mycelial_death",
+      "y": 90
+    },
+    "facing=north": {
+      "model": "industrialforegoing:block/mycelial_death"
+    },
+    "facing=south": {
+      "model": "industrialforegoing:block/mycelial_death",
+      "y": 180
+    },
+    "facing=west": {
+      "model": "industrialforegoing:block/mycelial_death",
+      "y": 270
+    }
+  }
+}

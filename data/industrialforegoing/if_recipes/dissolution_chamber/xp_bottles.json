@@ -1,0 +1,12 @@
+{
+  "type": "industrialforegoing:dissolution_chamber",
+  "input": [],
+  "inputFluid": {
+    "amount": 250,
+    "ingredient": "#c:experience"
+  },
+  "output": {
+    "id": "minecraft:experience_bottle"
+  },
+  "processingTime": 5
+}

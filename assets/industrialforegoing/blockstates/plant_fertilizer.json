@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "facing=east": {
+      "model": "industrialforegoing:block/plant_fertilizer",
+      "y": 90
+    },
+    "facing=north": {
+      "model": "industrialforegoing:block/plant_fertilizer"
+    },
+    "facing=south": {
+      "model": "industrialforegoing:block/plant_fertilizer",
+      "y": 180
+    },
+    "facing=west": {
+      "model": "industrialforegoing:block/plant_fertilizer",
+      "y": 270
+    }
+  }
+}

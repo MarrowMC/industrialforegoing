@@ -1,0 +1,126 @@
+namespace industrialforegoing
+
+// Optional runtime IPC bridge to `MarrowMC/accessories` (`accessories.api.v1`)
+// for `meat_feeder` (`hat` slot) and `infinity_backpack` (`back` slot).
+// Zero compile-time dependency; returns empty when `accessories` is not loaded.
+
+priv const ACC_SVC_ID: str = "accessories.api.v1"
+priv const ACC_VER: u8 = 1u8
+priv const ACC_OP_GET_EQUIPPED: u16 = 2u16
+priv const ACC_OP_SET_SLOT: u16 = 4u16
+priv const ACC_STATUS_OK: u8 = 0u8
+priv const ACC_MAX_ENTRIES: u64 = 128u64
+
+/// One equipped primary accessory stack read from `accessories.api.v1`.
+@derive(Copy, Eq)
+pub struct AccEntry {
+    /// `xxh64(slot_name, 0)`.
+    pub slot_hash: u64
+    /// Slot index within the slot type.
+    pub index: u32
+    /// Canonical item hash.
+    pub item_hash: u64
+    /// Interned `meta_id`.
+    pub meta_id: u32
+    /// Stack count.
+    pub count: u32
+    /// Durability damage.
+    pub damage: u32
+    /// Max durability.
+    pub max_damage: u32
+    /// Opaque `accessories` internal `comp_id`.
+    pub comp_id: u32
+    /// Max stack size.
+    pub max_stack: u16
+    /// Opaque `accessories` flags.
+    pub flags: u16
+    /// Equip slot code.
+    pub equip_slot: u8
+}
+
+/// Returns `true` when `accessories.api.v1` is registered in the current pack.
+@budget(max_heap_allocs: 0)
+pub fn accessories_available() -> bool needs { marrow.Core } {
+    marrow.Core.service_exists(id_h(ACC_SVC_ID))
+}
+
+/// Queries all primary (non-cosmetic) equipped accessories for `(uuid_hi, uuid_lo)`.
+pub fn accessories_get_equipped(uuid_hi: u64, uuid_lo: u64) -> Vec<AccEntry> needs { marrow.Core } {
+    let out: Vec<AccEntry> = Vec.new<AccEntry>()
+    let svc: u64 = id_h(ACC_SVC_ID)
+    if !marrow.Core.service_exists(svc) { return out }
+    let req: [u8; 18] = [0u8; 18]
+    req[0u64] = ACC_VER
+    wire.put_u64_le(mut req, 1u64, uuid_hi)
+    wire.put_u64_le(mut req, 9u64, uuid_lo)
+    req[17u64] = 0u8
+    let buf: [u8; 4096] = [0u8; 4096]
+    let n: i64 = marrow.Core.service_call(svc, ACC_OP_GET_EQUIPPED, req, mut buf)
+    if n < 5i64 || n > 4096i64 { return out }
+    let raw: [u8] = buf[0u64..n.to_u64()]
+    if raw[0u64] != ACC_VER || raw[1u64] != ACC_STATUS_OK || raw[2u64] != 3u8 { return out }
+    let cnt: u64 = wire.get_u16_le(raw, 3u64).to_u64()
+    if cnt > ACC_MAX_ENTRIES { return out }
+    let pos: u64 = 5u64
+    let i: u64 = 0u64
+    while i < cnt {
+        if raw.len() - pos < 14u64 { break }
+        let sh: u64 = wire.get_u64_le(raw, pos)
+        let idx: u32 = wire.get_u32_le(raw, pos + 8u64)
+        let fl: u8 = raw[pos + 12u64]
+        let tag: u8 = raw[pos + 13u64]
+        pos += 14u64
+        if tag == 1u8 {
+            if raw.len() - pos < 33u64 { break }
+            let ih: u64 = wire.get_u64_le(raw, pos)
+            let mid: u32 = wire.get_u32_le(raw, pos + 8u64)
+            let sc: u32 = wire.get_u32_le(raw, pos + 12u64)
+            let dmg: u32 = wire.get_u32_le(raw, pos + 16u64)
+            let mdmg: u32 = wire.get_u32_le(raw, pos + 20u64)
+            let cid: u32 = wire.get_u32_le(raw, pos + 24u64)
+            let ms: u16 = wire.get_u16_le(raw, pos + 28u64)
+            let sfl: u16 = wire.get_u16_le(raw, pos + 30u64)
+            let eq: u8 = raw[pos + 32u64]
+            pos += 33u64
+            if (fl & 1u8) == 0u8 && ih != 0u64 && sc > 0u32 && mid != marrow.META_ID_INVALID {
+                out.push(AccEntry {
+                    slot_hash: sh, index: idx,
+                    item_hash: ih, meta_id: mid, count: sc,
+                    damage: dmg, max_damage: mdmg, comp_id: cid,
+                    max_stack: ms, flags: sfl, equip_slot: eq,
+                })
+            }
+        } else if tag != 0u8 {
+            break
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Writes an updated `meta_id` back to an equipped primary accessory slot.
+pub fn accessories_set_slot_meta(uuid_hi: u64, uuid_lo: u64, e: AccEntry, new_meta: u32) -> bool needs { marrow.Core } {
+    let svc: u64 = id_h(ACC_SVC_ID)
+    if !marrow.Core.service_exists(svc) || new_meta == marrow.META_ID_INVALID { return false }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+    b.push_byte(ACC_VER)
+    b.push_u64_le(uuid_hi)
+    b.push_u64_le(uuid_lo)
+    b.push_u64_le(e.slot_hash)
+    b.push_u32_le(e.index)
+    b.push_byte(0u8)
+    b.push_byte(1u8)
+    b.push_u64_le(e.item_hash)
+    b.push_u32_le(new_meta)
+    b.push_u32_le(e.count)
+    b.push_u32_le(e.damage)
+    b.push_u32_le(e.max_damage)
+    b.push_u32_le(e.comp_id)
+    b.push_u16_le(e.max_stack)
+    b.push_u16_le(e.flags)
+    b.push_byte(e.equip_slot)
+    let req: Vec<u8> = std.bytes.Bytes.into_vec(move b)
+    let resp: [u8; 128] = [0u8; 128]
+    let n: i64 = marrow.Core.service_call(svc, ACC_OP_SET_SLOT, req.view_of(), mut resp)
+    n >= 3i64 && resp[0u64] == ACC_VER && resp[1u64] == ACC_STATUS_OK
+}

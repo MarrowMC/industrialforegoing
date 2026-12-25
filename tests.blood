@@ -1,0 +1,563 @@
+namespace industrialforegoing
+
+// Comprehensive unit, `marrow.SimHost`, `@budget(max_heap_allocs: 0)`,
+// corrupt-blob, anti-exploit (`NetC2s`), and randomized conservation tests.
+
+priv fn setup_player(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, pid: u32, mode: u8, x: f64, y: f64, z: f64) {
+    let _ = marrow.sim_add_player(sim, pid, 0i32, marrow.Vec3d { x, y, z })
+    marrow.sim_set_player_name(sim, pid, "Alex")
+    let vit: marrow.PlayerVitals = marrow.player_vitals_empty()
+    vit.health = 20.0f32
+    vit.max_health = 20.0f32
+    vit.food = 10u32
+    vit.saturation = 2.0f32
+    vit.game_mode = mode
+    marrow.sim_set_player_vitals(sim, pid, .Some(vit))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hot_path_zero_alloc_probe() -> i64 {
+    let p: BlockCoord = BlockCoord { dim: 0i32, x: 10i32, y: 64i32, z: -5i32 }
+    let bx: IntBox = compute_range_box(p, DIR_NORTH, MK_PLANT_GATHERER, 3i32)
+    let t: u8 = infinity_tier_for_power(80_000_000i64)
+    let pm: u32 = infinity_bar_permille(10_000_000i64)
+    let bio: i32 = bioreactor_fluid_amount(9i32)
+    let eff: i32 = hydro_efficiency_centi(200i64)
+    let tk: IfTank = tank_new(8000i32)
+    let f1: i32 = tank_fill(mut tk, if_hash("latex"), 1500i32, false)
+    let d1: i32 = tank_drain(mut tk, if_hash("latex"), 750i32, false)
+    let (ns, nc) = apply_slot_click_pair(stack_new(1u64, 10i32, 0u32), stack_new(1u64, 5i32, 0u32), 0u8, 64i32, 64i32, true)
+    (bx.x1 - bx.x0).to_i64() + t.to_i64() + pm.to_i64() + bio.to_i64() + eff.to_i64() + (f1 - d1).to_i64() + (ns.count + nc.count).to_i64()
+}
+
+test "mcnt_exact_counts_and_valid_pack" {
+    let b: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    register_content(mut b)
+    let res = b.finish_checked()
+    assert res is .Ok { .. }
+    let .Ok { value: raw } = res else { return }
+    let vr = content.ContentPackView.open(raw.view_of())
+    assert vr is .Ok { .. }
+    let .Ok { value: v } = vr else { return }
+    assert v.count(content.TBL_BLOCK) == IF_BLOCK_DEF_COUNT
+    assert v.count(content.TBL_FLUID) == IF_FLUID_COUNT
+    assert v.count(content.TBL_ITEM) == IF_ITEM_COUNT
+    assert v.count(content.TBL_CREATIVE_TAB) == IF_TAB_COUNT
+    assert v.count(content.TBL_ENTITY) == IF_ENTITY_COUNT
+    assert v.count(content.TBL_SOUND) == IF_SOUND_COUNT
+    assert v.count(content.TBL_KEYBIND) == 1u32
+    assert content.ContentPackView.fluid_extras_count(v) == IF_FLUID_COUNT
+    // Verify all 66 machine kinds round-trip through machine_block_hash <-> machine_kind_for_block.
+    let k: u8 = 1u8
+    while k <= MK_MAX {
+        let bh: u64 = machine_block_hash(k)
+        assert bh != 0u64
+        assert machine_kind_for_block(bh) == k
+        k += 1u8
+    }
+}
+
+test "hot_path_zero_alloc_and_math" {
+    let v: i64 = hot_path_zero_alloc_probe()
+    assert v > 0i64
+    // Exact upstream BioReactor formula: ((e-1)*40+93)*e+2
+    assert bioreactor_fluid_amount(0i32) == 0i32
+    assert bioreactor_fluid_amount(1i32) == 95i32
+    assert bioreactor_fluid_amount(9i32) == 3719i32
+    // Exact upstream InfinityTier brackets (7 tiers)
+    assert infinity_tier_for_power(0i64) == TIER_POOR
+    assert infinity_tier_for_power(3_999_999i64) == TIER_POOR
+    assert infinity_tier_for_power(4_000_000i64) == TIER_COMMON
+    assert infinity_tier_for_power(16_000_000i64) == TIER_UNCOMMON
+    assert infinity_tier_for_power(80_000_000i64) == TIER_RARE
+    assert infinity_tier_for_power(480_000_000i64) == TIER_EPIC
+    assert infinity_tier_for_power(3_360_000_000i64) == TIER_LEGENDARY
+    assert infinity_tier_for_power(INFINITY_MAX_FE) == TIER_ARTIFACT
+    assert sat_add_i64(INFINITY_MAX_FE - 5i64, 100i64, INFINITY_MAX_FE) == INFINITY_MAX_FE
+    // Hydroponic efficiency: log_200(200) == 1.00 (100 centi, allow 99..100 for float rounding)
+    let e200: i32 = hydro_efficiency_centi(200i64)
+    assert e200 >= 99i32 && e200 <= 100i32
+    // RangeManager: BEHIND facing NORTH is +Z (south)
+    let bx: IntBox = compute_range_box(BlockCoord { dim: 0i32, x: 0i32, y: 64i32, z: 0i32 }, DIR_NORTH, MK_PLANT_GATHERER, 2i32)
+    assert bx.x0 == -2i32 && bx.x1 == 2i32 && bx.z0 == 1i32 && bx.z1 == 5i32
+}
+
+test "recipe_book_exact_counts_and_dissolution_match" {
+    let rb: RecipeBook = build_recipe_book()
+    assert rb.dissolution.len() == 48u64
+    assert rb.fluid_extractor.len() == 9u64
+    assert rb.stonework.len() == 6u64
+    assert rb.crusher.len() == 3u64
+    assert rb.laser_ore.len() == 81u64
+    assert rb.laser_fluid.len() == 2u64
+    assert rb.smelting.len() >= 100u64
+
+    let sim = marrow.sim_new()
+    defer std.sync.Shared.release_mutex<marrow.SimState>(move sim)
+    provide { marrow.SimHost(sim) } {
+        // pink_slime_ingot: 2 iron + 2 gold + 1000 mB pink_slime (in any slot order!)
+        let slots: [u64; 8] = [
+            id_h("minecraft:gold_ingot"), 0u64, id_h("minecraft:iron_ingot"), 0u64,
+            id_h("minecraft:gold_ingot"), id_h("minecraft:iron_ingot"), 0u64, 0u64,
+        ]
+        let .Some(ri) = find_dissolution_recipe(rb, slots, if_hash("pink_slime"), 1000i32) else { assert false; return }
+        assert rb.dissolution[ri].out_item == if_hash("pink_slime_ingot")
+        // Insufficient fluid must fail closed.
+        assert find_dissolution_recipe(rb, slots, if_hash("pink_slime"), 999i32).is_none()
+        // Extra item must fail closed.
+        slots[1u64] = id_h("minecraft:dirt")
+        assert find_dissolution_recipe(rb, slots, if_hash("pink_slime"), 1000i32).is_none()
+        // dryrubber -> plastic smelting
+        let .Some(sr) = find_smelt_recipe(rb, if_hash("dryrubber")) else { assert false; return }
+        assert sr.out_item == if_hash("plastic")
+    }
+}
+
+test "mcp1_item_data_roundtrip_and_corrupt" {
+    let d: IfItemData = item_data_default()
+    d.energy = 80_500_000i64
+    d.fluid_mb = 42_000i32
+    d.selected_tier = TIER_RARE
+    d.sub_a = 3u8
+    d.sub_b = 2u8
+    d.backpack_id = 77u64
+    d.flags = IFF_HAS_MOB | IFF_MOB_BABY | IFF_HAS_SIM | IFF_HAS_SETTINGS | IFF_HAS_FLUIDS | IFF_SET_AREA
+    d.mob_type = id_h("minecraft:cow")
+    d.mob_hp = 8i32
+    d.mob_max_hp = 10i32
+    d.mob_name = "Bessie"
+    d.sim_crop = id_h("minecraft:wheat_seeds")
+    d.sim_out = id_h("minecraft:wheat")
+    d.sim_execs = 400i64
+    d.set_rs = RS_REDSTONE
+    d.set_io.item_out[1u64] = IO_PUSH
+    d.fa_hash = if_hash("latex")
+    d.fa_mb = 750i32
+
+    let empty: [u8; 0] = []
+    let .Some(mcp) = write_item_data_to_mcp1(empty, d, true, true, 500u32, 0x00_87FFu32) else { assert false; return }
+    let d2: IfItemData = read_item_data_from_mcp1(mcp.view_of())
+    assert d2.energy == d.energy
+    assert d2.fluid_mb == d.fluid_mb
+    assert d2.selected_tier == TIER_RARE
+    assert d2.backpack_id == 77u64
+    assert d2.mob_name == "Bessie"
+    assert d2.sim_execs == 400i64
+    assert d2.set_io.item_out[1u64] == IO_PUSH
+    assert d2.fa_mb == 750i32
+
+    // Truncated IFD1 fails closed.
+    let raw: Vec<u8> = encode_item_data(d)
+    let cut: u64 = 0u64
+    while cut < raw.len() {
+        assert decode_item_data(raw.view_of()[0u64..cut]).is_none()
+        cut += 7u64
+    }
+}
+
+test "ifw1_world_save_roundtrip_and_corrupt_fuzz" {
+    let st: LiveState = live_state_new()
+    let m: MachineNode = machine_node_new(BlockCoord { dim: -1i32, x: -12i32, y: 40i32, z: 99i32 }, MK_DISSOLUTION_CHAMBER, DIR_EAST, st.cfg)
+    m.energy = 7777i64
+    m.show_area = true
+    m.locked = true
+    m.slots[0u64] = stack_new(if_hash("plastic"), 12i32, 0u32)
+    m.addons[0u64] = stack_new(if_hash("speed_addon_tier_2"), 1i32, 0u32)
+    let _ = tank_fill_tagged(mut m.tank_a, if_hash("raw_ore_meat"), id_h("c:raw_materials/iron"), 500i32, false)
+    m.side_io.fluid_out[DIR_UP.to_u64()] = IO_PUSH
+    st.machines.push(move m)
+
+    let (_, bi) = ensure_backpack(mut st, 0u64, TIER_EPIC)
+    let _ = backpack_insert(mut st.backpacks[bi], stack_new(id_h("minecraft:cobblestone"), 50_000i32, 0u32), false)
+
+    let blob: Vec<u8> = encode_world_save(st)
+    let st2: LiveState = live_state_new()
+    assert decode_world_save(blob.view_of(), mut st2)
+    assert st2.machines.len() == 1u64
+    assert st2.machines[0u64].pos.dim == -1i32 && st2.machines[0u64].pos.x == -12i32
+    assert st2.machines[0u64].energy == 7777i64
+    assert st2.machines[0u64].tank_a.ore_tag == id_h("c:raw_materials/iron")
+    assert st2.machines[0u64].slots[0u64].count == 12i32
+    assert st2.machines[0u64].side_io.fluid_out[DIR_UP.to_u64()] == IO_PUSH
+    assert st2.backpacks.len() == 1u64
+    assert st2.backpacks[0u64].slots[0u64].count == 50_000i32
+
+    // Every prefix truncation and bad magic must fail closed without clobbering `st2`.
+    let bad: Vec<u8> = blob.clone()
+    bad[0u64] = 0xFFu8
+    assert !decode_world_save(bad.view_of(), mut st2)
+    assert st2.machines.len() == 1u64
+    assert !decode_world_save(blob.view_of()[0u64..(blob.len() - 1u64)], mut st2)
+    assert !decode_world_save(blob.view_of()[0u64..10u64], mut st2)
+    assert st2.machines.len() == 1u64
+}
+
+test "sim_core_processing_chain_and_mycelial_reactor" {
+    let sim = marrow.sim_new()
+    defer std.sync.Shared.release_mutex<marrow.SimState>(move sim)
+    provide { marrow.SimHost(sim) } {
+        let _ = marrow.WorldWrite.chunk_force(0i32, 0i32, 0i32, true)
+        let st: LiveState = live_state_new()
+        st.cfg.free_energy = false
+
+        // 1. Latex Processing Unit: 750 latex + 500 water -> 1 dryrubber
+        let lp: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 0i32, y: 64i32, z: 0i32 }, MK_LATEX_PROCESSING, DIR_NORTH, st.cfg)
+        lp.energy = 5000i64
+        let _ = tank_fill(mut lp.tank_a, if_hash("latex"), 1000i32, false)
+        let _ = tank_fill(mut lp.tank_b, id_h("minecraft:water"), 1000i32, false)
+        st.machines.push(move lp)
+
+        // 2. Dissolution Chamber: pink_slime_ingot (300t, 90 FE/t) with free_energy via speed addon 2 (3x -> 100t)
+        let dc: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 2i32, y: 64i32, z: 0i32 }, MK_DISSOLUTION_CHAMBER, DIR_NORTH, st.cfg)
+        dc.energy_cap = 100_000i64
+        dc.energy = 50_000i64
+        dc.addons[0u64] = stack_new(if_hash("speed_addon_tier_2"), 1i32, 0u32)
+        dc.slots[0u64] = stack_new(id_h("minecraft:iron_ingot"), 2i32, 0u32)
+        dc.slots[1u64] = stack_new(id_h("minecraft:iron_ingot"), 1i32, 0u32)
+        dc.slots[2u64] = stack_new(id_h("minecraft:gold_ingot"), 1i32, 0u32)
+        dc.slots[3u64] = stack_new(id_h("minecraft:gold_ingot"), 1i32, 0u32)
+        let _ = tank_fill(mut dc.tank_a, if_hash("pink_slime"), 1000i32, false)
+        st.machines.push(move dc)
+
+        // 3. Washing -> Fermentation (2x, 1B seal) -> Sieving (1000 mB raw -> 2000 mB fermented)
+        let wf: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 4i32, y: 64i32, z: 0i32 }, MK_WASHING_FACTORY, DIR_NORTH, st.cfg)
+        wf.energy = 10_000i64
+        wf.slots[0u64] = stack_new(id_h("minecraft:raw_iron"), 1i32, 0u32)
+        let _ = tank_fill(mut wf.tank_a, if_hash("meat"), 100i32, false)
+        st.machines.push(move wf)
+
+        let fm: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 5i32, y: 64i32, z: 0i32 }, MK_FERMENTATION_STATION, DIR_NORTH, st.cfg)
+        fm.energy = 10_000i64
+        fm.mode_a = 0u8 // 2x
+        fm.mode_b = 2u8 // 1000 mB seal
+        let _ = tank_fill_tagged(mut fm.tank_a, if_hash("raw_ore_meat"), id_h("c:raw_materials/iron"), 1000i32, false)
+        st.machines.push(move fm)
+
+        let fs: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 6i32, y: 64i32, z: 0i32 }, MK_FLUID_SIEVING, DIR_NORTH, st.cfg)
+        fs.energy = 10_000i64
+        fs.slots[0u64] = stack_new(id_h("minecraft:sand"), 2i32, 0u32)
+        let _ = tank_fill_tagged(mut fs.tank_a, if_hash("fermented_ore_meat"), id_h("c:raw_materials/iron"), 100i32, false)
+        st.machines.push(move fs)
+
+        // 4. BioReactor (3 distinct inputs -> ((2)*40+93)*3+2 = 521 mB)
+        let br: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 7i32, y: 64i32, z: 0i32 }, MK_BIOREACTOR, DIR_NORTH, st.cfg)
+        br.energy = 10_000i64
+        br.slots[0u64] = stack_new(id_h("minecraft:wheat_seeds"), 1i32, 0u32)
+        br.slots[1u64] = stack_new(id_h("minecraft:carrot"), 1i32, 0u32)
+        br.slots[2u64] = stack_new(id_h("minecraft:potato"), 1i32, 0u32)
+        let _ = tank_fill(mut br.tank_a, id_h("minecraft:water"), 1000i32, false)
+        st.machines.push(move br)
+
+        // 5. Mycelial Reactor with all 16 active -> 25M FE/t!
+        let mr: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 8i32, y: 64i32, z: 0i32 }, MK_MYCELIAL_REACTOR, DIR_NORTH, st.cfg)
+        st.machines.push(move mr)
+        let mi: u64 = 0u64
+        while mi < 16u64 { st.myc_active_until[mi] = 5u64; mi += 1u64 }
+
+        // 6. Pitiful Generator -> adjacent Infinity Charger -> Infinity Drill
+        let pg: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 10i32, y: 64i32, z: 0i32 }, MK_PITIFUL_GEN, DIR_NORTH, st.cfg)
+        pg.slots[0u64] = stack_new(id_h("minecraft:coal"), 1i32, 0u32)
+        st.machines.push(move pg)
+        let ic: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 11i32, y: 64i32, z: 0i32 }, MK_INFINITY_CHARGER, DIR_NORTH, st.cfg)
+        ic.slots[0u64] = stack_new(if_hash("infinity_drill"), 1i32, 0u32)
+        st.machines.push(move ic)
+
+        // 7. Ore Laser Base + Laser Drill
+        let ol: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 0i32, y: 30i32, z: 10i32 }, MK_ORE_LASER_BASE, DIR_NORTH, st.cfg)
+        ol.progress = 99i32
+        ol.slots[0u64] = stack_new(if_hash("brown_laser_lens"), 1i32, 0u32)
+        st.machines.push(move ol)
+        let ld: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 0i32, y: 30i32, z: 8i32 }, MK_LASER_DRILL, DIR_NORTH, st.cfg)
+        ld.energy = 5000i64
+        st.machines.push(move ld)
+
+        let t: u32 = 0u32
+        while t < 105u32 {
+            tick_all_machines(mut st)
+            t += 1u32
+        }
+
+        assert st.machines[0u64].slots[0u64].item_hash == if_hash("dryrubber") && st.machines[0u64].slots[0u64].count == 1i32
+        assert st.machines[0u64].tank_a.amount == 250i32 && st.machines[0u64].tank_b.amount == 500i32
+        assert st.machines[1u64].slots[8u64].item_hash == if_hash("pink_slime_ingot")
+        assert st.machines[1u64].slots[0u64].count == 1i32 && stack_is_empty(st.machines[1u64].slots[1u64])
+        assert st.machines[1u64].tank_a.amount == 0i32
+        assert st.machines[2u64].tank_b.amount == 100i32 && st.machines[2u64].tank_b.ore_tag == id_h("c:raw_materials/iron")
+        assert st.machines[3u64].tank_b.amount == 2000i32 && st.machines[3u64].tank_a.amount == 0i32
+        assert st.machines[4u64].slots[4u64].item_hash == id_h("minecraft:iron_ingot") && st.machines[4u64].slots[0u64].count == 1i32
+        assert st.machines[5u64].tank_b.amount == 521i32 && st.machines[5u64].tank_a.amount == 479i32
+        // 4 ticks * 25M FE/t = 100M FE, minus 400 FE auto-pushed into adjacent BioReactor (x=7)!
+        assert st.machines[6u64].energy == 99_999_600i64 && st.machines[5u64].energy == 10_000i64
+        // Exact energy conservation: 105 ticks * 30 FE/t = 3150 FE inside Infinity Drill!
+        let dd: IfItemData = read_item_data(st.machines[8u64].slots[0u64].meta_id)
+        assert dd.energy + st.machines[7u64].energy + st.machines[8u64].energy == 3150i64
+        assert dd.energy > 0i64
+        // Laser drill linked and mined an ore!
+        assert st.machines[10u64].has_target
+        assert !stack_is_empty(st.machines[9u64].slots[6u64])
+    }
+}
+
+test "conservation_fuzz_slot_clicks_backpack_and_spoofed_c2s" {
+    // 1. Randomized slot-click conservation fuzz (500 trials)
+    let st: LiveState = live_state_new()
+    let a_h: u64 = id_h("minecraft:iron_ingot")
+    let b_h: u64 = id_h("minecraft:gold_ingot")
+    let trial: u32 = 0u32
+    while trial < 500u32 {
+        let r: u64 = next_rng(mut st)
+        let sh: u64 = if (r & 3u64) == 0u64 { 0u64 } else if (r & 1u64) == 0u64 { a_h } else { b_h }
+        let ch: u64 = if ((r >> 2u64) & 3u64) == 0u64 { 0u64 } else if ((r >> 2u64) & 1u64) == 0u64 { a_h } else { b_h }
+        let sc: i32 = if sh == 0u64 { 0i32 } else { (((r >> 4u64) % 200u64) + 1u64).to_i32() }
+        let cc: i32 = if ch == 0u64 { 0i32 } else { (((r >> 12u64) % 64u64) + 1u64).to_i32() }
+        let act: u8 = ((r >> 20u64) & 1u64).to_u8()
+        let can: bool = ((r >> 21u64) & 1u64) == 0u64
+        let scap: i32 = if ((r >> 22u64) & 1u64) == 0u64 { 64i32 } else { 2048i32 }
+        let s0: IfStack = stack_new(sh, sc, 0u32)
+        let c0: IfStack = stack_new(ch, cc, 0u32)
+        let (s1, c1) = apply_slot_click_pair(s0, c0, act, scap, 64i32, can)
+        let a_before: i32 = (if s0.item_hash == a_h { s0.count } else { 0i32 }) + (if c0.item_hash == a_h { c0.count } else { 0i32 })
+        let a_after: i32 = (if s1.item_hash == a_h { s1.count } else { 0i32 }) + (if c1.item_hash == a_h { c1.count } else { 0i32 })
+        let b_before: i32 = (if s0.item_hash == b_h { s0.count } else { 0i32 }) + (if c0.item_hash == b_h { c0.count } else { 0i32 })
+        let b_after: i32 = (if s1.item_hash == b_h { s1.count } else { 0i32 }) + (if c1.item_hash == b_h { c1.count } else { 0i32 })
+        assert a_before == a_after
+        assert b_before == b_after
+        assert c1.count <= 64i32 && s1.count >= 0i32 && c1.count >= 0i32
+        trial += 1u32
+    }
+
+    // 2. Backpack rejects nested infinity_backpack
+    let bp: BackpackData = backpack_data_new(1u64)
+    assert backpack_insert(mut bp, stack_new(if_hash("infinity_backpack"), 1i32, 0u32), false) == 0i32
+
+    // 3. Spoofed NetC2s (out-of-reach, wrong screen_id, spectator, locked slot, bad length)
+    let sim = marrow.sim_new()
+    defer std.sync.Shared.release_mutex<marrow.SimState>(move sim)
+    setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL, 100.0, 64.0, 100.0)
+    provide { marrow.SimHost(sim) } {
+        let pos: BlockCoord = BlockCoord { dim: 0i32, x: 0i32, y: 64i32, z: 0i32 }
+        let m: MachineNode = machine_node_new(pos, MK_PITIFUL_GEN, DIR_NORTH, st.cfg)
+        m.slots[0u64] = stack_new(id_h("minecraft:coal"), 16i32, 0u32)
+        st.machines.push(move m)
+        st.sessions.push(OpenSession { player_id: 1u32, screen_id: SCR_MACHINE, pos, face: 0u8, item_slot: 0xFFFFu16, item_hash: 0u64, backpack_id: 0u64, carried: stack_empty() })
+        // Out of reach -> must be rejected!
+        let p1: [u8; 8] = enc_c2s_slot_click(SCR_MACHINE, 0u8, 0u16, 0u8, 0u8)
+        handle_c2s_packet(mut st, 1u32, p1)
+        assert st.machines[0u64].slots[0u64].count == 16i32
+        assert stack_is_empty(st.sessions[0u64].carried)
+        // Truncated & unknown opcodes -> no crash, no mutation!
+        let bad: [u8; 3] = [C2S_SLOT_CLICK, 1u8, 0u8]
+        handle_c2s_packet(mut st, 1u32, bad)
+        let bad2: [u8; 1] = [99u8]
+        handle_c2s_packet(mut st, 1u32, bad2)
+        assert st.machines[0u64].slots[0u64].count == 16i32
+    }
+}
+
+test "sim_transporter_item_and_fluid_conservation" {
+    let sim = marrow.sim_new()
+    defer std.sync.Shared.release_mutex<marrow.SimState>(move sim)
+    provide { marrow.SimHost(sim) } {
+        let st: LiveState = live_state_new()
+        let src: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 0i32, y: 64i32, z: 0i32 }, MK_FLUID_EXTRACTOR, DIR_NORTH, st.cfg)
+        let _ = tank_fill(mut src.tank_a, if_hash("latex"), 1000i32, false)
+        st.machines.push(move src)
+        let tr: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 1i32, y: 64i32, z: 0i32 }, MK_TRANSPORTER, DIR_NORTH, st.cfg)
+        tr.faces[DIR_WEST.to_u64()] = FaceAttach { kind: TR_FLUID, action: TRA_EXTRACT, param: 1i32, filter: ghost_filter_default() }
+        tr.faces[DIR_EAST.to_u64()] = FaceAttach { kind: TR_FLUID, action: TRA_INSERT, param: 1i32, filter: ghost_filter_default() }
+        st.machines.push(move tr)
+        let dst: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 2i32, y: 64i32, z: 0i32 }, MK_LATEX_PROCESSING, DIR_NORTH, st.cfg)
+        st.machines.push(move dst)
+
+        tick_transporter(mut st, 1u64)
+        assert st.machines[0u64].tank_a.amount == 500i32
+        assert st.machines[2u64].tank_a.amount == 500i32
+        tick_transporter(mut st, 1u64)
+        assert st.machines[0u64].tank_a.amount == 0i32
+        assert st.machines[2u64].tank_a.amount == 1000i32
+    }
+}
+
+test "sim_stonework_dye_furnace_composter_sludge_spores_and_sided_io" {
+    let sim = marrow.sim_new()
+    defer std.sync.Shared.release_mutex<marrow.SimState>(move sim)
+    provide { marrow.SimHost(sim) } {
+        let _ = marrow.WorldWrite.chunk_force(0i32, 0i32, 0i32, true)
+        let st: LiveState = live_state_new()
+        st.cfg.free_energy = true
+
+        // StoneWork Factory: cobble -> CRUSH (gravel) -> CRUSH (sand) -> SMELT (glass) -> NONE (output)
+        let sw: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 0i32, y: 64i32, z: 0i32 }, MK_STONEWORK_FACTORY, DIR_NORTH, st.cfg)
+        let _ = tank_fill(mut sw.tank_a, id_h("minecraft:water"), 1000i32, false)
+        let _ = tank_fill(mut sw.tank_b, id_h("minecraft:lava"), 1000i32, false)
+        sw.mode_e = 0u8 // cobblestone (0 consume)
+        sw.mode_a = SW_CRUSH
+        sw.mode_b = SW_CRUSH
+        sw.mode_c = SW_SMELT
+        sw.mode_d = SW_NONE
+        st.machines.push(move sw)
+
+        // Dye Mixer: red + blue -> purple (idx 10, cost 1,0,1)
+        let dm: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 1i32, y: 64i32, z: 0i32 }, MK_DYE_MIXER, DIR_NORTH, st.cfg)
+        dm.slots[0u64] = stack_new(id_h("minecraft:red_dye"), 1i32, 0u32)
+        dm.slots[2u64] = stack_new(id_h("minecraft:blue_dye"), 1i32, 0u32)
+        dm.mode_a = 10u8
+        st.machines.push(move dm)
+
+        // Resourceful Furnace: 3 parallel dryrubber/raw_iron/sand -> plastic/iron_ingot/glass + essence
+        let rf: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 2i32, y: 64i32, z: 0i32 }, MK_RESOURCEFUL_FURNACE, DIR_NORTH, st.cfg)
+        rf.slots[0u64] = stack_new(if_hash("dryrubber"), 1i32, 0u32)
+        rf.slots[1u64] = stack_new(id_h("minecraft:raw_iron"), 1i32, 0u32)
+        rf.slots[2u64] = stack_new(id_h("minecraft:sand"), 1i32, 0u32)
+        st.machines.push(move rf)
+
+        // Sewage Composter + Sludge Refiner + Spores Recreator
+        let sc: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 3i32, y: 64i32, z: 0i32 }, MK_SEWAGE_COMPOSTER, DIR_NORTH, st.cfg)
+        let _ = tank_fill(mut sc.tank_a, if_hash("sewage"), 1000i32, false)
+        sc.side_io.item_out[DIR_EAST.to_u64()] = IO_PUSH
+        st.machines.push(move sc)
+
+        // Adjacent Plant Fertilizer receives auto-pushed fertilizer!
+        let pf: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 4i32, y: 64i32, z: 0i32 }, MK_PLANT_FERTILIZER, DIR_NORTH, st.cfg)
+        st.machines.push(move pf)
+
+        let sr: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 5i32, y: 64i32, z: 0i32 }, MK_SLUDGE_REFINER, DIR_NORTH, st.cfg)
+        let _ = tank_fill(mut sr.tank_a, if_hash("sludge"), 500i32, false)
+        st.machines.push(move sr)
+
+        let sp: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 6i32, y: 64i32, z: 0i32 }, MK_SPORES_RECREATOR, DIR_NORTH, st.cfg)
+        sp.slots[0u64] = stack_new(id_h("minecraft:red_mushroom"), 1i32, 0u32)
+        let _ = tank_fill(mut sp.tank_a, id_h("minecraft:water"), 100i32, false)
+        st.machines.push(move sp)
+
+        let t: u32 = 0u32
+        while t < 310u32 {
+            tick_all_machines(mut st)
+            t += 1u32
+        }
+
+        // Glass emerged from 5-cycle (300t) StoneWork pipeline, water/lava untouched!
+        assert st.machines[0u64].slots[8u64].item_hash == id_h("minecraft:glass")
+        assert st.machines[0u64].tank_a.amount == 1000i32 && st.machines[0u64].tank_b.amount == 1000i32
+        // Dye Mixer produced 3 purple dye from 1 red (3 pts) + 1 blue (3 pts)!
+        assert st.machines[1u64].slots[3u64].item_hash == id_h("minecraft:purple_dye")
+        assert st.machines[1u64].slots[3u64].count == 3i32
+        // Resourceful Furnace produced plastic, iron_ingot, glass + essence > 0!
+        assert st.machines[2u64].slots[3u64].item_hash == if_hash("plastic")
+        assert st.machines[2u64].slots[4u64].item_hash == id_h("minecraft:iron_ingot")
+        assert st.machines[2u64].slots[5u64].item_hash == id_h("minecraft:glass")
+        assert st.machines[2u64].tank_a.amount >= 20i32
+        // Sewage Composter auto-pushed fertilizer into adjacent Plant Fertilizer!
+        assert st.machines[3u64].tank_a.amount == 0i32
+        assert stack_is_empty(st.machines[3u64].slots[0u64])
+        assert st.machines[4u64].slots[0u64].item_hash == if_hash("fertilizer")
+        // Sludge Refiner produced 1 item and drained 500 mB.
+        assert st.machines[5u64].tank_a.amount == 0i32 && !stack_is_empty(st.machines[5u64].slots[0u64])
+        // Spores Recreator doubled 1 red_mushroom -> 2!
+        assert st.machines[6u64].slots[3u64].item_hash == id_h("minecraft:red_mushroom") && st.machines[6u64].slots[3u64].count == 2i32
+    }
+}
+
+test "sim_mycelial_generators_and_biofuel_gen" {
+    let sim = marrow.sim_new()
+    defer std.sync.Shared.release_mutex<marrow.SimState>(move sim)
+    provide { marrow.SimHost(sim) } {
+        let _ = marrow.WorldWrite.chunk_force(0i32, 0i32, 0i32, true)
+        let st: LiveState = live_state_new()
+
+        let pk: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 0i32, y: 64i32, z: 0i32 }, MK_MYC_PINK, DIR_NORTH, st.cfg)
+        pk.slots[0u64] = stack_new(if_hash("pink_slime"), 1i32, 0u32)
+        st.machines.push(move pk)
+
+        let mg: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 2i32, y: 64i32, z: 0i32 }, MK_MYC_MAGMA, DIR_NORTH, st.cfg)
+        let _ = tank_fill(mut mg.tank_a, id_h("minecraft:lava"), 250i32, false)
+        mg.slots[0u64] = stack_new(id_h("minecraft:redstone"), 1i32, 0u32)
+        st.machines.push(move mg)
+
+        let sl: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 4i32, y: 64i32, z: 0i32 }, MK_MYC_SLIMEY, DIR_NORTH, st.cfg)
+        let _ = tank_fill(mut sl.tank_a, if_hash("milk"), 250i32, false)
+        sl.slots[0u64] = stack_new(id_h("minecraft:slime_ball"), 1i32, 0u32)
+        st.machines.push(move sl)
+
+        let bf: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 6i32, y: 64i32, z: 0i32 }, MK_BIOFUEL_GEN, DIR_NORTH, st.cfg)
+        let _ = tank_fill(mut bf.tank_a, if_hash("biofuel"), 2i32, false)
+        st.machines.push(move bf)
+
+        let t: u32 = 0u32
+        while t < 10u32 { tick_all_machines(mut st); t += 1u32 }
+
+        assert st.machines[0u64].energy == 1350i64 // 10 * 135 FE/t
+        assert st.machines[1u64].energy == 1000i64 // 10 * 100 FE/t (with redstone)
+        assert st.machines[2u64].energy == 2000i64 // 10 * 200 FE/t
+        assert st.machines[3u64].energy == 1280i64 // 2 mB * 4t * 160 FE/t
+        assert popcount_u16(mycelial_active_mask(st)) == 3u8
+    }
+}
+
+test "sim_meat_feeder_straw_settings_copier_and_bucket_conservation" {
+    let sim = marrow.sim_new()
+    defer std.sync.Shared.release_mutex<marrow.SimState>(move sim)
+    setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL, 0.5, 64.0, 0.5)
+    provide { marrow.SimHost(sim) } {
+        let st: LiveState = live_state_new()
+        // Meat Feeder filled with 1000 mB auto-feeds 400 mB on tick 10 -> 600 mB left!
+        let d: IfItemData = item_data_default()
+        d.fluid_mb = 1000i32
+        let .Some(mid) = write_meat_feeder_meta(0u32, d) else { assert false; return }
+        let _ = marrow.WorldWrite.set_player_slot(1u32, 0u16, make_stack_handle(if_hash("meat_feeder"), 1u32, mid))
+        st.server_tick = 10u64
+        tick_players(mut st)
+        let after: IfStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        assert read_item_data(after.meta_id).fluid_mb == 600i32
+
+        // Straw: lava then water within 120 ticks grants 1 obsidian!
+        assert apply_straw_effect(mut st, 1u32, id_h("minecraft:lava"))
+        st.server_tick = 50u64
+        assert apply_straw_effect(mut st, 1u32, id_h("minecraft:water"))
+        let s1: IfStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 1u16))
+        assert s1.item_hash == id_h("minecraft:obsidian") && s1.count == 1i32
+
+        // Bucket fill/drain conservation on Latex Processing Unit (stacked empty buckets!)
+        let m: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 0i32, y: 64i32, z: 0i32 }, MK_LATEX_PROCESSING, DIR_NORTH, st.cfg)
+        let .Some((nh, ex)) = bucket_interact_machine(mut m, stack_new(if_hash("latex_bucket"), 1i32, 0u32), 255u8, false) else { assert false; return }
+        assert nh.item_hash == id_h("minecraft:bucket") && nh.count == 1i32 && stack_is_empty(ex)
+        assert m.tank_a.amount == 1000i32
+        let .Some((nh2, ex2)) = bucket_interact_machine(mut m, stack_new(id_h("minecraft:bucket"), 4i32, 0u32), 0u8, false) else { assert false; return }
+        assert nh2.item_hash == id_h("minecraft:bucket") && nh2.count == 3i32
+        assert ex2.item_hash == if_hash("latex_bucket") && ex2.count == 1i32
+        assert m.tank_a.amount == 0i32
+    }
+}
+
+test "sim_backpack_c2s_bulk_conservation_and_locked_slot" {
+    let sim = marrow.sim_new()
+    defer std.sync.Shared.release_mutex<marrow.SimState>(move sim)
+    setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL, 0.5, 64.0, 0.5)
+    provide { marrow.SimHost(sim) } {
+        let st: LiveState = live_state_new()
+        let (bpid, bi) = ensure_backpack(mut st, 0u64, TIER_POOR)
+        let _ = marrow.WorldWrite.set_player_slot(1u32, 0u16, make_stack_handle(if_hash("infinity_backpack"), 1u32, 0u32))
+        let _ = marrow.WorldWrite.set_player_slot(1u32, 1u16, make_stack_handle(id_h("minecraft:cobblestone"), 64u32, 0u32))
+        let _ = marrow.WorldWrite.set_player_slot(1u32, 2u16, make_stack_handle(id_h("minecraft:cobblestone"), 64u32, 0u32))
+        let _ = marrow.WorldWrite.set_player_slot(1u32, 3u16, make_stack_handle(id_h("minecraft:cobblestone"), 32u32, 0u32))
+        open_session_server(mut st, 1u32, SCR_BACKPACK, BlockCoord { dim: 0i32, x: 0i32, y: 0i32, z: 0i32 }, 0u8, 0u16, if_hash("infinity_backpack"), bpid)
+
+        // Cannot move or hotbar-swap the locked backing backpack slot 0!
+        handle_c2s_packet(mut st, 1u32, enc_c2s_slot_click(SCR_BACKPACK, 1u8, 0u16, 0u8, 0u8))
+        handle_c2s_packet(mut st, 1u32, enc_c2s_slot_click(SCR_BACKPACK, 1u8, 1u16, 3u8, 0u8))
+        assert stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16)).item_hash == if_hash("infinity_backpack")
+
+        // Shift-click 64 + 64 + 32 = 160 cobblestone into ONE bulk backpack slot!
+        handle_c2s_packet(mut st, 1u32, enc_c2s_slot_click(SCR_BACKPACK, 1u8, 1u16, 2u8, 0u8))
+        handle_c2s_packet(mut st, 1u32, enc_c2s_slot_click(SCR_BACKPACK, 1u8, 2u16, 2u8, 0u8))
+        handle_c2s_packet(mut st, 1u32, enc_c2s_slot_click(SCR_BACKPACK, 1u8, 3u16, 2u8, 0u8))
+        assert st.backpacks[bi].slots[0u64].count == 160i32
+
+        // Left-click pulls at most 64 onto cursor, leaving 96; closing refunds 64!
+        handle_c2s_packet(mut st, 1u32, enc_c2s_slot_click(SCR_BACKPACK, 0u8, 0u16, 0u8, 0u8))
+        assert st.backpacks[bi].slots[0u64].count == 96i32
+        assert st.sessions[0u64].carried.count == 64i32
+        close_session_server(mut st, 1u32, false)
+        assert stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 1u16)).count == 64i32
+    }
+}

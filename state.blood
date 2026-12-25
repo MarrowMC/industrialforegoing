@@ -1,0 +1,689 @@
+namespace industrialforegoing
+
+// Persistent and transient runtime state for Industrial Foregoing.
+// Stored inside a single `marrow.state_claim<StateAnchor>` (zero global mutable state).
+
+/// 6-face sided I/O configuration (`IO_NONE`, `IO_ENABLED`, `IO_PULL`, `IO_PUSH`) for one component group.
+@derive(Copy, Eq)
+pub struct SideIo {
+    /// Item input faces.
+    pub item_in: [u8; 6]
+    /// Item output faces.
+    pub item_out: [u8; 6]
+    /// Fluid input faces.
+    pub fluid_in: [u8; 6]
+    /// Fluid output faces.
+    pub fluid_out: [u8; 6]
+}
+
+/// Default `SideIo` (all 6 faces passively `IO_ENABLED`).
+@budget(max_heap_allocs: 0)
+pub fn side_io_default() -> SideIo {
+    SideIo {
+        item_in: [IO_ENABLED; 6],
+        item_out: [IO_ENABLED; 6],
+        fluid_in: [IO_ENABLED; 6],
+        fluid_out: [IO_ENABLED; 6],
+    }
+}
+
+/// One 8-slot ghost filter (used by conveyor upgrades and transporter faces).
+@derive(Copy, Eq)
+pub struct GhostFilter {
+    /// `true` = whitelist, `false` = blacklist.
+    pub whitelist: bool
+    /// Up to 8 item or fluid hashes (`0` = empty).
+    pub entries: [u64; 8]
+}
+
+/// Empty blacklist `GhostFilter` (accepts everything).
+@budget(max_heap_allocs: 0)
+pub fn ghost_filter_default() -> GhostFilter {
+    GhostFilter { whitelist: false, entries: [0u64; 8] }
+}
+
+/// Returns `true` when `f` permits `hash`.
+@budget(max_heap_allocs: 0)
+pub fn ghost_filter_allows(f: GhostFilter, hash: u64) -> bool {
+    if hash == 0u64 { return false }
+    let i: u64 = 0u64
+    let hit: bool = false
+    while i < 8u64 {
+        if f.entries[i] == hash { hit = true; break }
+        i += 1u64
+    }
+    if f.whitelist { hit } else { !hit }
+}
+
+/// One mounted conveyor upgrade or transporter face attachment.
+@derive(Copy, Eq)
+pub struct FaceAttach {
+    /// `CU_*` (for conveyor) or `TR_*` (for transporter); `0` = none.
+    pub kind: u8
+    /// `TRA_EXTRACT` / `TRA_INSERT` (transporter) or mode/ratio (conveyor).
+    pub action: u8
+    /// Extra integer parameter (e.g. blinking distance 1..8, splitting ratio 1..64, bounce speed).
+    pub param: i32
+    /// Ghost filter for this face.
+    pub filter: GhostFilter
+}
+
+/// Empty `FaceAttach`.
+@budget(max_heap_allocs: 0)
+pub fn face_attach_empty() -> FaceAttach {
+    FaceAttach { kind: 0u8, action: 0u8, param: 1i32, filter: ghost_filter_default() }
+}
+
+/// Complete persistent state of one placed Industrial Foregoing machine/conveyor/transporter/backpack.
+pub struct MachineNode {
+    /// Block position and dimension.
+    pub pos: BlockCoord
+    /// `MK_*` kind (`1..=66`).
+    pub kind: u8
+    /// Facing direction (`0..5`).
+    pub facing: u8
+    /// Redstone control mode (`RS_*`).
+    pub rs_mode: u8
+    /// Previous tick redstone powered state (for `RS_ONCE` edge trigger).
+    pub rs_prev: bool
+    /// Stored FE.
+    pub energy: i64
+    /// Energy buffer capacity in FE.
+    pub energy_cap: i64
+    /// Current progress (or remaining burn ticks for generators).
+    pub progress: i32
+    /// Maximum progress (or total burn ticks for generators).
+    pub max_progress: i32
+    /// Active generator FE/t (for Mycelial generators with variable fuel output).
+    pub gen_rate: i64
+    /// Primary fluid tank (A).
+    pub tank_a: IfTank
+    /// Secondary fluid tank (B).
+    pub tank_b: IfTank
+    /// Tertiary fluid tank (C, e.g. Fermentation Station catalyst).
+    pub tank_c: IfTank
+    /// Up to 24 item slots (`0..in_slots` inputs, `in_slots..in_slots+out_slots` outputs).
+    pub slots: [IfStack; 24]
+    /// Up to 3 addon slots (range, speed, efficiency, processing).
+    pub addons: [IfStack; 3]
+    /// Whether input slots are locked to `lock_hashes` (Dissolution Chamber, BioReactor, Potion Brewer).
+    pub locked: bool
+    /// Locked item hashes for slots `0..8`.
+    pub lock_hashes: [u64; 9]
+    /// 6-face sided I/O configuration.
+    pub side_io: SideIo
+    /// 6-face attachments (conveyor upgrades or transporter faces).
+    pub faces: [FaceAttach; 6]
+    /// Whether 3D working-area wireframe is displayed.
+    pub show_area: bool
+    /// Whether working-area particles are emitted.
+    pub show_particles: bool
+    /// Mode byte A (stonework stage 0 / dye idx / ferment prod / baby-sep mode / dup exact / conv type / crusher drop / extractor mode).
+    pub mode_a: u8
+    /// Mode byte B (stonework stage 1 / ferment seal / conv dye color 0..15).
+    pub mode_b: u8
+    /// Mode byte C (stonework stage 2 / stonework gen idx in `mode_e`).
+    pub mode_c: u8
+    /// Mode byte D (stonework stage 3).
+    pub mode_d: u8
+    /// Mode byte E (stonework generator recipe index 0..5).
+    pub mode_e: u8
+    /// Auxiliary signed integer (laser base `mining_depth`, enchantment factory level, potion brewer blaze fuel, conv/detector redstone).
+    pub aux_i32: i32
+    /// Auxiliary 3-channel bars (Dye Mixer R/G/B, or Resourceful Furnace 3 slot progress).
+    pub bars: [i32; 3]
+    /// Linked target coordinate (Laser Drill -> Laser Base).
+    pub target: BlockCoord
+    /// Whether `target` is valid.
+    pub has_target: bool
+    /// Rotating cursor for area scanning / splitting / round-robin.
+    pub cursor: u32
+    /// World-saved backpack ID (for `MK_INFINITY_BACKPACK`).
+    pub backpack_id: u64
+    /// Preserved Infinity Backpack item `meta_id` (for `MK_INFINITY_BACKPACK`).
+    pub backpack_meta: u32
+    /// Last server tick this Mycelial generator was actively producing FE (or reactor active mask).
+    pub active_until: u64
+    /// Last emitted redstone level (0..15) for Mob Detector / Conveyor.
+    pub last_rs_out: u8
+    /// Last emitted comparator level (0..15).
+    pub last_comp_out: u8
+    /// Transient: whether `PortBus` endpoints are currently registered.
+    pub ports_registered: bool
+}
+
+/// Constructs a fresh `MachineNode` at `pos`.
+pub fn machine_node_new(pos: BlockCoord, kind: u8, facing: u8, cfg: IfConfig) -> MachineNode {
+    let sp: MachineSpec = machine_spec(kind)
+    let aux: i32 = if kind == MK_ORE_LASER_BASE || kind == MK_FLUID_LASER_BASE {
+        pos.y
+    } else if kind == MK_ENCHANT_FACTORY {
+        30i32
+    } else {
+        0i32
+    }
+    let ma: u8 = if kind == MK_MOB_DUPLICATOR && cfg.duplicator_exact_copy { 1u8 } else { 0u8 }
+    let mb: u8 = if kind == MK_CONVEYOR { 15u8 } else { 0u8 }
+    MachineNode {
+        pos, kind, facing,
+        rs_mode: RS_IGNORED, rs_prev: false,
+        energy: 0i64, energy_cap: sp.energy_cap,
+        progress: 0i32, max_progress: sp.max_progress,
+        gen_rate: 0i64,
+        tank_a: tank_new(sp.tank_a_cap),
+        tank_b: tank_new(sp.tank_b_cap),
+        tank_c: tank_new(sp.tank_c_cap),
+        slots: [stack_empty(); 24],
+        addons: [stack_empty(); 3],
+        locked: false,
+        lock_hashes: [0u64; 9],
+        side_io: side_io_default(),
+        faces: [face_attach_empty(); 6],
+        show_area: false,
+        show_particles: true,
+        mode_a: ma, mode_b: mb, mode_c: 0u8, mode_d: 0u8, mode_e: 0u8,
+        aux_i32: aux,
+        bars: [0i32; 3],
+        target: BlockCoord { dim: 0i32, x: 0i32, y: 0i32, z: 0i32 },
+        has_target: false,
+        cursor: 0u32,
+        backpack_id: 0u64,
+        backpack_meta: 0u32,
+        active_until: 0u64,
+        last_rs_out: 0u8,
+        last_comp_out: 0u8,
+        ports_registered: false,
+    }
+}
+
+/// Returns `(extra_range, speed_mult, eff_pct, proc_mult)` from `m.addons`.
+/// - `extra_range`: `0..=12` (only when `accepts_range`)
+/// - `speed_mult`: `1`, `2`, or `3` (ticks of progress per server tick)
+/// - `eff_pct`: `100`, `90`, or `80` (percent of base max_progress/power)
+/// - `proc_mult`: `1`, `2`, or `3` (batch operations per completion)
+@budget(max_heap_allocs: 0)
+pub fn machine_addon_stats(m: MachineNode) -> (i32, i32, i32, i32) {
+    let sp: MachineSpec = machine_spec(m.kind)
+    if !sp.has_addons { return (0i32, 1i32, 100i32, 1i32) }
+    let rng: i32 = 0i32
+    let spd: i32 = 1i32
+    let eff: i32 = 100i32
+    let prc: i32 = 1i32
+    let i: u64 = 0u64
+    while i < MAX_ADDONS {
+        if !stack_is_empty(m.addons[i]) {
+            let (ak, av) = addon_info(m.addons[i].item_hash)
+            if ak == 1u8 && sp.accepts_range && av > rng { rng = av }
+            else if ak == 2u8 && (1i32 + av) > spd { spd = 1i32 + av }
+            else if ak == 3u8 {
+                let ep: i32 = 100i32 - av * 10i32
+                if ep < eff { eff = ep }
+            } else if ak == 4u8 && (1i32 + av) > prc { prc = 1i32 + av }
+        }
+        i += 1u64
+    }
+    (rng, spd, eff, prc)
+}
+
+/// Returns `true` when `m` has at least `cost` FE (or `cfg.free_energy` is enabled).
+@budget(max_heap_allocs: 0)
+pub fn machine_has_fe(m: MachineNode, cost: i64, cfg: IfConfig) -> bool {
+    cfg.free_energy || cost <= 0i64 || m.energy >= cost
+}
+
+/// Deducts `cost` FE from `m` (no-op when `cfg.free_energy` is enabled).
+@budget(max_heap_allocs: 0)
+pub fn machine_spend_fe(mut m: MachineNode, cost: i64, cfg: IfConfig) -> bool {
+    if cfg.free_energy || cost <= 0i64 { return true }
+    if m.energy < cost { return false }
+    m.energy -= cost
+    true
+}
+
+/// Inserts `stack` into `m.slots[start..end]` (respecting `max_stack`), returning accepted count.
+@budget(max_heap_allocs: 0)
+pub fn slots_insert(mut m: MachineNode, start: u64, end: u64, stack: IfStack, max_stack: i32, simulate: bool) -> i32 {
+    if stack_is_empty(stack) || start >= end || end > MAX_SLOTS || max_stack <= 0i32 { return 0i32 }
+    let rem: i32 = stack.count
+    // Pass 1: merge into matching stacks
+    let i: u64 = start
+    while i < end && rem > 0i32 {
+        let cur: IfStack = m.slots[i]
+        if stack_same(cur, stack) && cur.count < max_stack {
+            let space: i32 = max_stack - cur.count
+            let mv: i32 = if rem < space { rem } else { space }
+            if !simulate { m.slots[i] = stack_new(stack.item_hash, cur.count + mv, stack.meta_id) }
+            rem -= mv
+        }
+        i += 1u64
+    }
+    // Pass 2: fill empty slots
+    let j: u64 = start
+    while j < end && rem > 0i32 {
+        if stack_is_empty(m.slots[j]) {
+            let mv: i32 = if rem < max_stack { rem } else { max_stack }
+            if !simulate { m.slots[j] = stack_new(stack.item_hash, mv, stack.meta_id) }
+            rem -= mv
+        }
+        j += 1u64
+    }
+    stack.count - rem
+}
+
+/// World-saved Infinity Backpack storage (matches upstream `BackpackDataManager`).
+pub struct BackpackData {
+    /// Unique non-zero 64-bit ID stored in the item's `MCP1` `IfItemData.backpack_id`.
+    pub id: u64
+    /// 32 bulk-count item slots (per-slot cap determined by `backpack_slot_cap(tier)`).
+    pub slots: [IfStack; 32]
+    /// Cached unlocked tier (`0..=6`).
+    pub tier: u8
+    /// Magnet enabled flag.
+    pub magnet: bool
+    /// Pickup mode (`0` = none, `1` = matching, `2` = all).
+    pub pickup_mode: u8
+}
+
+/// Creates a new empty `BackpackData`.
+pub fn backpack_data_new(id: u64) -> BackpackData {
+    BackpackData { id, slots: [stack_empty(); 32], tier: TIER_POOR, magnet: false, pickup_mode: 0u8 }
+}
+
+/// Inserts `stack` into `bp`, returning accepted count (strictly conserving, rejects nested backpacks).
+@budget(max_heap_allocs: 0)
+pub fn backpack_insert(mut bp: BackpackData, stack: IfStack, simulate: bool) -> i32 {
+    if stack_is_empty(stack) || stack.item_hash == if_hash("infinity_backpack") { return 0i32 }
+    let cap: i32 = backpack_slot_cap(bp.tier)
+    let rem: i32 = stack.count
+    let i: u64 = 0u64
+    while i < BACKPACK_SLOTS && rem > 0i32 {
+        let cur: IfStack = bp.slots[i]
+        if stack_same(cur, stack) && cur.count < cap {
+            let space: i32 = cap - cur.count
+            let mv: i32 = if rem < space { rem } else { space }
+            if !simulate { bp.slots[i] = stack_new(stack.item_hash, cur.count + mv, stack.meta_id) }
+            rem -= mv
+        }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < BACKPACK_SLOTS && rem > 0i32 {
+        if stack_is_empty(bp.slots[j]) {
+            let mv: i32 = if rem < cap { rem } else { cap }
+            if !simulate { bp.slots[j] = stack_new(stack.item_hash, mv, stack.meta_id) }
+            rem -= mv
+        }
+        j += 1u64
+    }
+    stack.count - rem
+}
+
+/// Active placed `infinity_nuke` entity state.
+@derive(Copy, Eq)
+pub struct NukeNode {
+    /// Live entity ID bits (`0` if pending respawn after reload).
+    pub entity_bits: u64
+    /// Block position of the nuke.
+    pub pos: BlockCoord
+    /// Blast radius in blocks.
+    pub radius: i32
+    /// `0` = idle, `1` = armed/charging, `2` = detonating (progressive sphere carve).
+    pub state: u8
+    /// Ticks elapsed in current state.
+    pub ticks: i32
+    /// Current expanding shell radius during detonation.
+    pub shell_r: i32
+    /// Preserved original item `meta_id` (for pickup when unarmed).
+    pub meta_id: u32
+    /// Tier (`0..=6`) for color rendering.
+    pub tier: u8
+}
+
+/// Progressive wear counter for a log being drained by one or more Fluid Extractors.
+@derive(Copy, Eq)
+pub struct ExtractionProgress {
+    /// Log block coordinate.
+    pub pos: BlockCoord
+    /// Last observed block hash (resets if broken/replaced externally, matching upstream #1665).
+    pub block_hash: u64
+    /// Stage `0..=9`.
+    pub stage: u8
+}
+
+/// Per-player transient server timestamp for Straw lava-then-water obsidian trick.
+@derive(Copy, Eq)
+pub struct LavaDrinkRec {
+    /// Player ID.
+    pub player_id: u32
+    /// Server tick when lava was drunk.
+    pub tick: u64
+}
+
+/// Transient 3D flying item rendered across a `transporter` block.
+@derive(Copy, Eq)
+pub struct FlyingItem {
+    /// Dimension ID.
+    pub dim: i32
+    /// Item hash.
+    pub item_hash: u64
+    /// Item `meta_id`.
+    pub meta_id: u32
+    /// Start position.
+    pub from: [f64; 3]
+    /// End position.
+    pub to: [f64; 3]
+    /// Age in client ticks.
+    pub age: u8
+    /// Total lifetime in client ticks.
+    pub life: u8
+}
+
+/// Active server-side GUI session for one player.
+@derive(Copy, Eq)
+pub struct OpenSession {
+    /// Player entity/session ID.
+    pub player_id: u32
+    /// `SCR_*` ID.
+    pub screen_id: u16
+    /// Target machine coordinate (for block screens).
+    pub pos: BlockCoord
+    /// Selected face (`0..5`, for conveyor/transporter screens).
+    pub face: u8
+    /// Backing player inventory slot (`0..35`, or `0xFFFF` for block/accessory).
+    pub item_slot: u16
+    /// Backing item hash (for item screens).
+    pub item_hash: u64
+    /// Backing backpack ID (for `SCR_BACKPACK`).
+    pub backpack_id: u64
+    /// Server-authoritative cursor-carried stack.
+    pub carried: IfStack
+}
+
+/// Transient client-side UI state (always cleared on `on_world_load` and `on_shutdown`).
+@derive(Copy, Eq)
+pub struct ClientUiState {
+    /// Currently open `SCR_*` (excluding `config_open`).
+    pub screen_id: u16
+    /// Target machine coordinate.
+    pub pos: BlockCoord
+    /// Selected face (`0..5`).
+    pub face: u8
+    /// Backing inventory slot (`0xFFFF` if none).
+    pub item_slot: u16
+    /// Backing item hash.
+    pub item_hash: u64
+    /// Backing backpack ID.
+    pub backpack_id: u64
+    /// Whether the host `MarrowScreen` has been observed open for this session.
+    pub saw_host_open: bool
+    /// Client tick when the screen opened.
+    pub opened_tick: u64
+    /// Whether the sided-I/O drawer overlay is open in `SCR_MACHINE`.
+    pub io_panel_open: bool
+    /// Which component group is edited in the sided-I/O drawer (`0`=item_in, `1`=item_out, `2`=fluid_in, `3`=fluid_out).
+    pub io_group: u8
+    /// Whether the local config screen is open.
+    pub config_open: bool
+    /// Active config tab (`0`=General, `1`=Machines, `2`=Client).
+    pub config_tab: u8
+    /// Countdown ticks for deferred `open_local_screen` from `HOOK_CLIENT_COMMAND`.
+    pub pending_open_config: u8
+    /// Monotonic client animation tick.
+    pub anim_tick: u64
+}
+
+/// Returns a clean `ClientUiState`.
+@budget(max_heap_allocs: 0)
+pub fn client_ui_new() -> ClientUiState {
+    ClientUiState {
+        screen_id: SCR_NONE,
+        pos: BlockCoord { dim: 0i32, x: 0i32, y: 0i32, z: 0i32 },
+        face: 0u8,
+        item_slot: 0xFFFFu16,
+        item_hash: 0u64,
+        backpack_id: 0u64,
+        saw_host_open: false,
+        opened_tick: 0u64,
+        io_panel_open: false,
+        io_group: 0u8,
+        config_open: false,
+        config_tab: 0u8,
+        pending_open_config: 0u8,
+        anim_tick: 0u64,
+    }
+}
+
+/// Reusable per-frame 3D render buffers (cleared each frame, zero steady-state allocations).
+pub struct RenderScratch {
+    /// Additive 3D laser/reactor beams.
+    pub beams: Vec<marrow.BeamSegment>
+    /// Wireframe lines (working areas, drill outline).
+    pub lines: Vec<marrow.BeamSegment>
+    /// 3D world item instances (transporter plates, flying items, conveyor upgrades, nukes).
+    pub items: Vec<marrow.WorldItemInstance>
+}
+
+/// Creates empty `RenderScratch`.
+pub fn render_scratch_new() -> RenderScratch {
+    RenderScratch {
+        beams: Vec.new<marrow.BeamSegment>(),
+        lines: Vec.new<marrow.BeamSegment>(),
+        items: Vec.new<marrow.WorldItemInstance>(),
+    }
+}
+
+/// Root runtime state for Industrial Foregoing.
+pub struct LiveState {
+    /// Active `.bcfg` configuration.
+    pub cfg: IfConfig
+    /// Compiled recipe book.
+    pub recipes: RecipeBook
+    /// All placed machines, conveyors, transporters, and placed backpacks.
+    pub machines: Vec<MachineNode>
+    /// World-saved Infinity Backpacks.
+    pub backpacks: Vec<BackpackData>
+    /// Next unique backpack ID.
+    pub next_backpack_id: u64
+    /// Active placed `infinity_nuke` entities.
+    pub nukes: Vec<NukeNode>
+    /// Fluid Extractor per-log wear counters.
+    pub extractions: Vec<ExtractionProgress>
+    /// Transient Straw lava-drink timestamps.
+    pub lava_drinks: Vec<LavaDrinkRec>
+    /// Transient open GUI sessions.
+    pub sessions: Vec<OpenSession>
+    /// Transient 3D flying items across transporters.
+    pub flying: Vec<FlyingItem>
+    /// Per-type last-active server tick for the 16 Mycelial generators (world-wide for Mycelial Reactor).
+    pub myc_active_until: [u64; 16]
+    /// Transient entity IDs killed by `mob_slaughter_factory` (for drop suppression).
+    pub slaughter_victims: Vec<u64>
+    /// Transient client UI state.
+    pub ui: ClientUiState
+    /// Reusable 3D render buffers.
+    pub render: RenderScratch
+    /// Deterministic xorshift64* PRNG state.
+    pub rng: u64
+    /// Whether persistent state needs saving.
+    pub dirty: bool
+    /// Current `PortBus` recursion depth.
+    pub port_depth: u8
+    /// Re-entrancy guard for Infinity Drill/Saw AoE breaking.
+    pub in_aoe_break: bool
+    /// Monotonic server tick counter.
+    pub server_tick: u64
+    /// Cached C2S channel hash.
+    pub net_chan: u64
+    /// Cached S2C channel hash.
+    pub net_s2c: u64
+    /// Cached save-blob key hash.
+    pub save_key: u64
+    /// Cached `open_backpack` keybind hash.
+    pub kb_backpack: u64
+    /// Cached `infinity_nuke` entity `def_id` (`0xFFFF_FFFF` when unresolved).
+    pub nuke_def_id: u32
+    /// Whether `on_init` has completed.
+    pub initialized: bool
+}
+
+/// Boxed anchor stored in `marrow.state_claim`.
+pub struct StateAnchor {
+    /// Heap-boxed `LiveState`.
+    pub inner: std.Box<LiveState>
+}
+
+/// Allocates a fresh `LiveState`.
+pub fn live_state_new() -> LiveState {
+    LiveState {
+        cfg: config_default(),
+        recipes: build_recipe_book(),
+        machines: Vec.new<MachineNode>(),
+        backpacks: Vec.new<BackpackData>(),
+        next_backpack_id: 1u64,
+        nukes: Vec.new<NukeNode>(),
+        extractions: Vec.new<ExtractionProgress>(),
+        lava_drinks: Vec.new<LavaDrinkRec>(),
+        sessions: Vec.new<OpenSession>(),
+        flying: Vec.new<FlyingItem>(),
+        myc_active_until: [0u64; 16],
+        slaughter_victims: Vec.new<u64>(),
+        ui: client_ui_new(),
+        render: render_scratch_new(),
+        rng: 0x1F26_0102_0307_05A7u64,
+        dirty: false,
+        port_depth: 0u8,
+        in_aoe_break: false,
+        server_tick: 0u64,
+        net_chan: id_h(NET_CHAN_STR),
+        net_s2c: id_h(NET_S2C_STR),
+        save_key: id_h(SAVE_KEY_WORLD_STR),
+        kb_backpack: if_hash(IF_KB_BACKPACK),
+        nuke_def_id: 0xFFFF_FFFFu32,
+        initialized: false,
+    }
+}
+
+/// Allocates a fresh `StateAnchor`.
+pub fn new_state_anchor() -> StateAnchor {
+    StateAnchor { inner: std.Box.new<LiveState>(live_state_new()) }
+}
+
+/// Clears all transient UI, session, and VFX state (prevents ghost screens on reload).
+pub fn clear_transient_state(mut st: LiveState) {
+    st.sessions.clear()
+    st.flying.clear()
+    st.lava_drinks.clear()
+    st.slaughter_victims.clear()
+    st.ui = client_ui_new()
+    st.port_depth = 0u8
+    st.in_aoe_break = false
+}
+
+/// Advances the xorshift64* PRNG and returns a pseudo-random `u64`.
+@overflow(wrap)
+@budget(max_heap_allocs: 0)
+pub fn next_rng(mut st: LiveState) -> u64 {
+    let x: u64 = if st.rng == 0u64 { 0x9E37_79B9_7F4A_7C15u64 } else { st.rng }
+    x = x ^ (x >> 12u64)
+    x = x ^ (x << 25u64)
+    x = x ^ (x >> 27u64)
+    st.rng = x
+    x * 0x2545_F491_4F6C_DD1Du64
+}
+
+/// Finds the index of the `MachineNode` at `pos`, or `.None`.
+@budget(max_heap_allocs: 0)
+pub fn find_machine(machines: [MachineNode], pos: BlockCoord) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < machines.len() {
+        if machines[i].pos == pos { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Swap-removes the `MachineNode` at `idx` and returns it.
+pub fn remove_machine_at(mut st: LiveState, idx: u64) -> Option<MachineNode> {
+    if idx >= st.machines.len() { return .None }
+    let last: u64 = st.machines.len() - 1u64
+    let .Ok { value: popped } = (try st.machines.pop()) else { return .None }
+    if idx < last {
+        let old: MachineNode = std.mem.replace<MachineNode>(mut st.machines[idx], move popped)
+        return .Some(move old)
+    }
+    .Some(move popped)
+}
+
+/// Finds the index of `BackpackData` with `id`, or `.None`.
+@budget(max_heap_allocs: 0)
+pub fn find_backpack(bps: [BackpackData], id: u64) -> Option<u64> {
+    if id == 0u64 { return .None }
+    let i: u64 = 0u64
+    while i < bps.len() {
+        if bps[i].id == id { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Finds or creates a `BackpackData` entry and returns `(id, index)`.
+pub fn ensure_backpack(mut st: LiveState, existing_id: u64, tier: u8) -> (u64, u64) {
+    if existing_id != 0u64 {
+        if find_backpack(st.backpacks.view_of(), existing_id) is .Some(i) {
+            if tier > st.backpacks[i].tier { st.backpacks[i].tier = tier }
+            return (existing_id, i)
+        }
+        let bp: BackpackData = backpack_data_new(existing_id)
+        bp.tier = tier
+        let idx: u64 = st.backpacks.len()
+        st.backpacks.push(move bp)
+        if existing_id >= st.next_backpack_id { st.next_backpack_id = existing_id + 1u64 }
+        st.dirty = true
+        return (existing_id, idx)
+    }
+    let nid: u64 = st.next_backpack_id
+    st.next_backpack_id += 1u64
+    let bp: BackpackData = backpack_data_new(nid)
+    bp.tier = tier
+    let idx: u64 = st.backpacks.len()
+    st.backpacks.push(move bp)
+    st.dirty = true
+    (nid, idx)
+}
+
+/// Finds `player_id`'s open `OpenSession` index, or `.None`.
+@budget(max_heap_allocs: 0)
+pub fn find_session(sessions: [OpenSession], player_id: u32) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < sessions.len() {
+        if sessions[i].player_id == player_id { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Returns the 16-bit mask of currently active Mycelial generator types.
+@budget(max_heap_allocs: 0)
+pub fn mycelial_active_mask(st: LiveState) -> u16 {
+    let mask: u16 = 0u16
+    let i: u64 = 0u64
+    while i < 16u64 {
+        if st.myc_active_until[i] > st.server_tick {
+            mask = mask | (1u16 << i.to_u16())
+        }
+        i += 1u64
+    }
+    mask
+}
+
+/// Counts set bits in a `u16`.
+@budget(max_heap_allocs: 0)
+pub fn popcount_u16(v: u16) -> u8 {
+    let c: u8 = 0u8
+    let i: u16 = 0u16
+    while i < 16u16 {
+        if (v & (1u16 << i)) != 0u16 { c += 1u8 }
+        i += 1u16
+    }
+    c
+}

@@ -1,0 +1,947 @@
+namespace industrialforegoing
+
+// Authentic native Minecraft `#C6C6C6` light-stone GUIs via `kit_vanilla` and
+// `marrow.Ui` (integer-snapped pixel grid, 0px radius, crisp 2px bevels, recessed
+// wells, right-side docked Addons/Redstone/Area/IO tray, left-side Sided I/O
+// 6-face panel, Conveyor/Transporter/Infinity/Backpack screens, and `OPEN_CONFIG`).
+// Item tooltips render via `Ui.item_tooltip_lines` in `UiLayer.Tooltip` so they
+// always draw above an active `MarrowScreen`.
+
+@budget(max_heap_allocs: 0)
+priv fn snap(v: f32) -> f32 {
+    kit_vanilla.snap_px(v)
+}
+
+priv fn flat_rect(r: marrow.Rect, rgba: u32) needs { marrow.Ui } {
+    marrow.Ui.surface(r, marrow.SurfaceStyle {
+        mode: 0u8,
+        rgba0: rgba,
+        rgba1: rgba,
+        radius_px: 0u8,
+        border_half_px: 0u8,
+        uv: (0u16, 0u16, 0u16, 0u16),
+        aux: (0u8, 0u8, 0u8, 0u8),
+        flags: 0u8,
+    })
+}
+
+priv fn draw_backdrop(vw: f32, vh: f32) needs { marrow.Ui } {
+    marrow.Ui.push_layer(marrow.UiLayer.Bg)
+    flat_rect(marrow.rect(0.0f32, 0.0f32, vw, vh), 0x0000_0099u32)
+    marrow.Ui.pop_layer()
+}
+
+priv fn in_rect(mx: f32, my: f32, r: marrow.Rect) -> bool {
+    mx >= r.x && mx < r.x + r.w && my >= r.y && my < r.y + r.h
+}
+
+priv fn send_slot_action(chan: u64, sid: u16, zone: u8, slot: u16, sa: marrow.SlotAction) needs { marrow.Net } {
+    let (act, arg): (u8, u8) = match sa {
+        .None => return,
+        .PickupAll => (0u8, 0u8),
+        .PlaceAll => (0u8, 0u8),
+        .PickupHalf => (1u8, 0u8),
+        .PlaceOne => (1u8, 0u8),
+        .QuickMove => (2u8, 0u8),
+        .HotbarSwap { bar_slot } => (3u8, bar_slot),
+        .Drop { full_stack } => (4u8, if full_stack { 1u8 } else { 0u8 }),
+        .PickupAllMatching => (5u8, 0u8),
+        .Clone => return,
+        .QuickCraft { .. } => return,
+    }
+    let pkt: [u8; 8] = enc_c2s_slot_click(sid, zone, slot, act, arg)
+    let _ = marrow.Net.send_server(chan, pkt)
+}
+
+priv fn send_btn(chan: u64, sid: u16, btn: u16, val: i32) needs { marrow.Net } {
+    let pkt: [u8; 9] = enc_c2s_button(sid, btn, val)
+    let _ = marrow.Net.send_server(chan, pkt)
+}
+
+priv fn draw_slot(
+    th: kit_vanilla.VanillaTheme,
+    chan: u64,
+    sid: u16,
+    zone: u8,
+    idx: u16,
+    id_str: str,
+    s: IfStack,
+    flags: u8,
+    x: f32,
+    y: f32,
+    mut hov: IfStack,
+    mx: f32,
+    my: f32,
+) needs { marrow.Ui, marrow.Net } {
+    let r: marrow.Rect = marrow.rect(x, y, 18.0f32, 18.0f32)
+    let sa: marrow.SlotAction = kit_vanilla.mc_slot_sdk(th, id_str, stack_to_item_view(s), flags, r)
+    send_slot_action(chan, sid, zone, idx, sa)
+    if !stack_is_empty(s) && in_rect(mx, my, r) { hov = s }
+}
+
+priv fn draw_slot_grid(
+    th: kit_vanilla.VanillaTheme,
+    chan: u64,
+    sid: u16,
+    slots: [IfStack; 24],
+    start: u16,
+    count: u16,
+    cols: u16,
+    flags: u8,
+    x0: f32,
+    y0: f32,
+    pfx: str,
+    mut hov: IfStack,
+    mx: f32,
+    my: f32,
+) needs { marrow.Ui, marrow.Net } {
+    let i: u16 = 0u16
+    while i < count {
+        let si: u16 = start + i
+        if si.to_u64() < MAX_SLOTS {
+            let c: u16 = i % cols
+            let r: u16 = i / cols
+            draw_slot(th, chan, sid, 0u8, si, "${pfx}_${si}", slots[si.to_u64()], flags, x0 + c.to_f32() * 18.0f32, y0 + r.to_f32() * 18.0f32, mut hov, mx, my)
+        }
+        i += 1u16
+    }
+}
+
+priv fn draw_tank(
+    th: kit_vanilla.VanillaTheme,
+    chan: u64,
+    sid: u16,
+    tank_idx: i32,
+    id_str: str,
+    t: IfTank,
+    r: marrow.Rect,
+    mx: f32,
+    my: f32,
+    mut tip: str,
+) needs { marrow.Ui, marrow.Net } {
+    let base_nm: str = fluid_display_name(t.fluid_hash)
+    let ol: str = ore_meat_label(t.ore_tag)
+    let nm: str = if !ol.is_empty() { "${base_nm} (${ol})" } else { base_nm.clone() }
+    // mc_tank_gauge_sdk already draws its own native hover tooltip; avoid a duplicate box.
+    kit_vanilla.mc_tank_gauge_sdk(th, id_str, nm, t.amount.to_i64(), t.cap.to_i64(), fluid_color_rgba(t.fluid_hash), true, r)
+    let inter: marrow.Interaction = marrow.Ui.sense("${id_str}_s", marrow.UiRole.Button, nm, r)
+    if inter.clicked {
+        send_btn(chan, sid, BTN_TANK_CLICK, tank_idx)
+    }
+    let _ = mx; let _ = my; let _ = tip.len()
+}
+
+priv fn draw_player_inv(
+    th: kit_vanilla.VanillaTheme,
+    chan: u64,
+    sid: u16,
+    pid: u32,
+    inv_x: f32,
+    inv_y: f32,
+    locked_slot: u16,
+    mut hov: IfStack,
+    mx: f32,
+    my: f32,
+) needs { marrow.Ui, marrow.WorldRead, marrow.Net } {
+    kit_vanilla.mc_label_sdk(th, "if_inv_lbl", "Inventory", inv_x + 8.0f32, inv_y - 11.0f32)
+    let row: u16 = 0u16
+    while row < 3u16 {
+        let col: u16 = 0u16
+        while col < 9u16 {
+            let si: u16 = 9u16 + row * 9u16 + col
+            let s: IfStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, si))
+            let fl: u8 = marrow.SLOT_FLAG_PLAYER_INV | (if si == locked_slot { marrow.SLOT_FLAG_READ_ONLY } else { 0u8 })
+            let sx: f32 = inv_x + 7.0f32 + col.to_f32() * 18.0f32
+            let sy: f32 = inv_y + row.to_f32() * 18.0f32
+            draw_slot(th, chan, sid, 1u8, si, "if_pi_${si}", s, fl, sx, sy, mut hov, mx, my)
+            if si == locked_slot {
+                kit_vanilla.mc_slot_overlay_sdk(marrow.rect(sx, sy, 18.0f32, 18.0f32), 0x0000_0066u32)
+            }
+            col += 1u16
+        }
+        row += 1u16
+    }
+    let hb: u16 = 0u16
+    while hb < 9u16 {
+        let s: IfStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, hb))
+        let fl: u8 = marrow.SLOT_FLAG_PLAYER_INV | (if hb == locked_slot { marrow.SLOT_FLAG_READ_ONLY } else { 0u8 })
+        let sx: f32 = inv_x + 7.0f32 + hb.to_f32() * 18.0f32
+        let sy: f32 = inv_y + 58.0f32
+        draw_slot(th, chan, sid, 1u8, hb, "if_ph_${hb}", s, fl, sx, sy, mut hov, mx, my)
+        if hb == locked_slot {
+            kit_vanilla.mc_slot_overlay_sdk(marrow.rect(sx, sy, 18.0f32, 18.0f32), 0x0000_0066u32)
+        }
+        hb += 1u16
+    }
+}
+
+priv fn draw_tooltip_box(lines: [(str, u32)], vw: f32, vh: f32, mx: f32, my: f32) needs { marrow.Ui } {
+    if lines.is_empty() { return }
+    let flags: u8 = marrow.GLYPH_FLAG_SHADOW | marrow.GLYPH_FLAG_RICH
+    let mw: f32 = 0.0f32
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let lw: f32 = marrow.Ui.measure_text(lines[i].0, 0u8, 1.0f32, flags)
+        if lw > mw { mw = lw }
+        i += 1u64
+    }
+    let gap0: f32 = if lines.len() > 1u64 { 2.0f32 } else { 0.0f32 }
+    let bw: f32 = snap(mw + 10.0f32)
+    let bh: f32 = snap(8.0f32 + lines.len().to_f32() * 10.0f32 + gap0)
+    let bx: f32 = snap(mx + 12.0f32)
+    let by: f32 = snap(my - 12.0f32)
+    if bx + bw > vw - 4.0f32 { bx = snap(mx - 12.0f32 - bw) }
+    if bx < 4.0f32 { bx = 4.0f32 }
+    if by + bh > vh - 4.0f32 { by = snap(vh - 4.0f32 - bh) }
+    if by < 4.0f32 { by = 4.0f32 }
+    marrow.Ui.push_layer(marrow.UiLayer.Tooltip)
+    flat_rect(marrow.rect(bx, by, bw, bh), 0x1000_10F0u32)
+    flat_rect(marrow.rect(bx + 1.0f32, by + 1.0f32, bw - 2.0f32, 1.0f32), 0x5000_FFCCu32)
+    flat_rect(marrow.rect(bx + 1.0f32, by + bh - 2.0f32, bw - 2.0f32, 1.0f32), 0x2800_7FCCu32)
+    flat_rect(marrow.rect(bx + 1.0f32, by + 1.0f32, 1.0f32, bh - 2.0f32), 0x5000_FFCCu32)
+    flat_rect(marrow.rect(bx + bw - 2.0f32, by + 1.0f32, 1.0f32, bh - 2.0f32), 0x5000_FFCCu32)
+    let ty: f32 = by + 5.0f32
+    let j: u64 = 0u64
+    while j < lines.len() {
+        if !lines[j].0.is_empty() {
+            marrow.Ui.glyph_run("if_tt_${j}", lines[j].0, bx + 5.0f32, ty, 0u8, 1.0f32, lines[j].1, flags)
+        }
+        ty += if j == 0u64 { 12.0f32 } else { 10.0f32 }
+        j += 1u64
+    }
+    marrow.Ui.pop_layer()
+}
+
+priv fn draw_item_tooltip(s: IfStack, vw: f32, vh: f32, mx: f32, my: f32) needs { marrow.Ui, marrow.WorldRead } {
+    if stack_is_empty(s) { return }
+    let buf: [u8; 4096] = [0u8; 4096]
+    let got: i64 = marrow.Ui.item_tooltip_lines(s.item_hash, s.meta_id, mut buf)
+    if got <= 4i64 { return }
+    let used: u64 = if got.to_u64() > 4096u64 { 4096u64 } else { got.to_u64() }
+    let src: [u8] = buf[0u64..used]
+    let .Some((cnt, _)) = marrow.decode_tooltip_lines_header(src) else { return }
+    let lines: Vec<(str, u32)> = Vec.new<(str, u32)>()
+    let off: u64 = marrow.TOOLTIP_LINES_HDR_BYTES
+    let i: u16 = 0u16
+    while i < cnt {
+        let .Some((sp, next_off)) = marrow.decode_tooltip_line_at(src, off) else { break }
+        off = next_off
+        if sp.text_off + sp.text_len <= src.len() {
+            if (try std.text.from_utf8_slice(src[sp.text_off..(sp.text_off + sp.text_len)])) is .Ok { value: ls } {
+                let col: u32 = if sp.rgba == 0u32 { 0xFFFF_FFFFu32 } else { sp.rgba }
+                lines.push((move ls, col))
+            }
+        }
+        i += 1u16
+    }
+    append_if_tooltip_lines(s.item_hash, s.meta_id, mut lines)
+    draw_tooltip_box(lines.view_of(), vw, vh, mx, my)
+}
+
+priv fn draw_carried_and_tip(carried: IfStack, hov: IfStack, tip: str, vw: f32, vh: f32, mx: f32, my: f32) needs { marrow.Ui, marrow.WorldRead } {
+    if !stack_is_empty(carried) {
+        marrow.Ui.push_layer(marrow.UiLayer.Tooltip)
+        marrow.Ui.item("if_carried", stack_to_item_view(carried), marrow.rect(mx - 8.0f32, my - 8.0f32, 16.0f32, 16.0f32))
+        marrow.Ui.pop_layer()
+    } else if !tip.is_empty() {
+        let one: [(str, u32); 1] = [(tip.clone(), 0xFFFF_FFFFu32)]
+        draw_tooltip_box(one, vw, vh, mx, my)
+    } else if !stack_is_empty(hov) {
+        draw_item_tooltip(hov, vw, vh, mx, my)
+    }
+}
+
+priv fn prog_frac(m: MachineNode) -> f32 {
+    if m.max_progress <= 0i32 || m.progress <= 0i32 { return 0.0f32 }
+    let f: f32 = m.progress.to_f32() / m.max_progress.to_f32()
+    if f > 1.0f32 { 1.0f32 } else { f }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rs_short(r: u8) -> str {
+    match r { 0u8 => "IG", 1u8 => "LO", 2u8 => "HI", _ => "1X" }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rs_tip(r: u8) -> str {
+    match r {
+        0u8 => "Redstone: Ignored",
+        1u8 => "Redstone: Low (off)",
+        2u8 => "Redstone: High (on)",
+        _ => "Redstone: Pulse Once",
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn io_short(v: u8) -> str {
+    match v { 0u8 => "-", 1u8 => "E", 2u8 => "<", _ => ">" }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn io_tip(v: u8) -> str {
+    match v { 0u8 => "Disabled", 1u8 => "Enabled", 2u8 => "Auto-Pull", _ => "Auto-Push" }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sw_short(a: u8) -> str {
+    match a { 0u8 => "-", 1u8 => "CR", 2u8 => "SM", 3u8 => "2x", _ => "3x" }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn myc_code(i: u8) -> str {
+    match i {
+        0u8 => "FU", 1u8 => "SL", 2u8 => "CU", 3u8 => "PO",
+        4u8 => "DI", 5u8 => "EN", 6u8 => "EX", 7u8 => "FR",
+        8u8 => "HA", 9u8 => "MA", 10u8 => "PK", 11u8 => "NS",
+        12u8 => "DE", 13u8 => "RK", 14u8 => "CR", _ => "MT",
+    }
+}
+
+priv fn draw_side_io_drawer(
+    th: kit_vanilla.VanillaTheme,
+    chan: u64,
+    m: MachineNode,
+    mut ui: ClientUiState,
+    lx: f32,
+    ty: f32,
+    mx: f32,
+    my: f32,
+    mut tip: str,
+) needs { marrow.Ui, marrow.Net } {
+    let dx: f32 = lx - 82.0f32
+    let dy: f32 = ty
+    let dr: marrow.Rect = marrow.rect(dx, dy, 80.0f32, 118.0f32)
+    marrow.Ui.r#region("if_io_excl", dr, true)
+    kit_vanilla.container_panel_sdk(th, "if_io_panel", "Sides", dr)
+    let gnames: [str; 4] = ["Ii", "Io", "Fi", "Fo"]
+    let gtips: [str; 4] = ["Item Input", "Item Output", "Fluid Input", "Fluid Output"]
+    let g: u8 = 0u8
+    while g < 4u8 {
+        let gr: marrow.Rect = marrow.rect(dx + 6.0f32 + g.to_f32() * 17.0f32, dy + 18.0f32, 16.0f32, 14.0f32)
+        if kit_vanilla.mc_tab_sdk(th, "if_iog_${g}", gnames[g.to_u64()], ui.io_group == g, gr) {
+            ui.io_group = g
+        }
+        if in_rect(mx, my, gr) { tip = gtips[g.to_u64()].clone() }
+        g += 1u8
+    }
+    let arr: [u8; 6] = match ui.io_group {
+        0u8 => m.side_io.item_in,
+        1u8 => m.side_io.item_out,
+        2u8 => m.side_io.fluid_in,
+        _ => m.side_io.fluid_out,
+    }
+    // Cross layout: U(1,0), W(0,1), N(1,1), E(2,1), D(1,2), S(2,2)
+    let faces: [(u8, f32, f32); 6] = [
+        (DIR_UP, 1.0f32, 0.0f32),
+        (DIR_WEST, 0.0f32, 1.0f32),
+        (DIR_NORTH, 1.0f32, 1.0f32),
+        (DIR_EAST, 2.0f32, 1.0f32),
+        (DIR_DOWN, 1.0f32, 2.0f32),
+        (DIR_SOUTH, 2.0f32, 2.0f32),
+    ]
+    let i: u64 = 0u64
+    while i < 6u64 {
+        let (fc, cx, cy) = faces[i]
+        let mv: u8 = arr[fc.to_u64()]
+        let br: marrow.Rect = marrow.rect(dx + 10.0f32 + cx * 20.0f32, dy + 40.0f32 + cy * 20.0f32, 18.0f32, 18.0f32)
+        if kit_vanilla.mc_button_sdk(th, "if_iof_${fc}", "${dir_short(fc)}${io_short(mv)}", true, br) {
+            send_btn(chan, SCR_MACHINE, BTN_SIDE_IO, (ui.io_group.to_i32() << 8i32) | fc.to_i32())
+        }
+        if in_rect(mx, my, br) { tip = "${dir_name(fc)}: ${io_tip(mv)}" }
+        i += 1u64
+    }
+    kit_vanilla.mc_label_sdk(th, "if_io_leg", "- E < >", dx + 18.0f32, dy + 103.0f32)
+}
+
+priv fn render_machine_screen(mut st: LiveState, idx: u64, pid: u32, vw: f32, vh: f32, mx: f32, my: f32) needs { marrow.Ui, marrow.WorldRead, marrow.Net } {
+    let m: view MachineNode = st.machines[idx]
+    let k: u8 = m.kind
+    let sp: MachineSpec = machine_spec(k)
+    let th: kit_vanilla.VanillaTheme = kit_vanilla.VanillaTheme.light()
+    let chan: u64 = st.net_chan
+    let wide: bool = k == MK_SIM_HYDROPONIC_BED || k == MK_STONEWORK_FACTORY || k == MK_ORE_LASER_BASE || k == MK_MOB_CRUSHER || k == MK_DISSOLUTION_CHAMBER || k == MK_MYCELIAL_REACTOR
+    let pw: f32 = if wide { 208.0f32 } else { 188.0f32 }
+    let ph: f32 = 186.0f32
+    let lx: f32 = snap((vw - pw) * 0.5f32)
+    let ty: f32 = snap((vh - ph) * 0.5f32)
+    let inv_x: f32 = snap(lx + (pw - 176.0f32) * 0.5f32)
+    let inv_y: f32 = ty + ph - 82.0f32
+
+    draw_backdrop(vw, vh)
+    let panel: marrow.Rect = marrow.rect(lx, ty, pw, ph)
+    marrow.Ui.r#region("if_panel_excl", panel, true)
+    kit_vanilla.container_panel_sdk(th, "if_panel", machine_title(k), panel)
+
+    let hov: IfStack = stack_empty()
+    let tip: str = ""
+    let pf: f32 = prog_frac(m)
+
+    // Left FE energy bar
+    if m.energy_cap > 0i64 {
+        let er: marrow.Rect = marrow.rect(lx + 8.0f32, ty + 20.0f32, 14.0f32, 58.0f32)
+        kit_vanilla.mc_energy_bar_sdk(th, "if_ebar", m.energy, m.energy_cap, er)
+        // mc_energy_bar_sdk renders its own native FE tooltip on hover.
+    }
+
+    // Machine-specific workspace (y = ty+18 .. ty+88)
+    if k == MK_DISSOLUTION_CHAMBER {
+        // Iconic 8-slot ring around central input fluid tank!
+        let rx: f32 = lx + 30.0f32
+        let ry: f32 = ty + 20.0f32
+        let ring: [(f32, f32); 8] = [
+            (0.0f32, 0.0f32), (1.0f32, 0.0f32), (2.0f32, 0.0f32),
+            (0.0f32, 1.0f32),                   (2.0f32, 1.0f32),
+            (0.0f32, 2.0f32), (1.0f32, 2.0f32), (2.0f32, 2.0f32),
+        ]
+        let ri: u16 = 0u16
+        while ri < 8u16 {
+            let (cx, cy) = ring[ri.to_u64()]
+            draw_slot(th, chan, SCR_MACHINE, 0u8, ri, "if_dc_${ri}", m.slots[ri.to_u64()], 0u8, rx + cx * 20.0f32, ry + cy * 20.0f32, mut hov, mx, my)
+            ri += 1u16
+        }
+        draw_tank(th, chan, SCR_MACHINE, 0i32, "if_dc_ta", m.tank_a, marrow.rect(rx + 20.0f32, ry + 20.0f32, 18.0f32, 18.0f32), mx, my, mut tip)
+        kit_vanilla.mc_progress_arrow_sdk("if_dc_ar", pf, lx + 100.0f32, ty + 40.0f32)
+        draw_slot_grid(th, chan, SCR_MACHINE, m.slots, 8u16, 3u16, 1u16, marrow.SLOT_FLAG_OUTPUT, lx + 134.0f32, ty + 22.0f32, "if_dco", mut hov, mx, my)
+        draw_tank(th, chan, SCR_MACHINE, 1i32, "if_dc_tb", m.tank_b, marrow.rect(lx + 162.0f32, ty + 20.0f32, 18.0f32, 58.0f32), mx, my, mut tip)
+    } else if k == MK_LATEX_PROCESSING {
+        draw_tank(th, chan, SCR_MACHINE, 0i32, "if_lp_ta", m.tank_a, marrow.rect(lx + 30.0f32, ty + 20.0f32, 18.0f32, 58.0f32), mx, my, mut tip)
+        draw_tank(th, chan, SCR_MACHINE, 1i32, "if_lp_tb", m.tank_b, marrow.rect(lx + 52.0f32, ty + 20.0f32, 18.0f32, 58.0f32), mx, my, mut tip)
+        kit_vanilla.mc_progress_arrow_sdk("if_lp_ar", pf, lx + 78.0f32, ty + 40.0f32)
+        draw_slot_grid(th, chan, SCR_MACHINE, m.slots, 0u16, 9u16, 3u16, marrow.SLOT_FLAG_OUTPUT, lx + 112.0f32, ty + 22.0f32, "if_lpo", mut hov, mx, my)
+    } else if k == MK_FLUID_EXTRACTOR || k == MK_WATER_CONDENSATOR || k == MK_FLUID_COLLECTOR || k == MK_FLUID_PLACER || k == MK_MECHANICAL_DIRT {
+        kit_vanilla.mc_progress_bar_sdk(th, "if_fe_pb", pf, 0xE8B8_38FFu32, true, marrow.rect(lx + 28.0f32, ty + 20.0f32, 8.0f32, 58.0f32))
+        draw_tank(th, chan, SCR_MACHINE, 0i32, "if_fe_ta", m.tank_a, marrow.rect(lx + 46.0f32, ty + 20.0f32, 22.0f32, 58.0f32), mx, my, mut tip)
+        kit_vanilla.mc_label_sdk(th, "if_fe_fn", fluid_display_name(m.tank_a.fluid_hash), lx + 76.0f32, ty + 30.0f32)
+        kit_vanilla.mc_label_sdk(th, "if_fe_fa", "${m.tank_a.amount}/${m.tank_a.cap} mB", lx + 76.0f32, ty + 44.0f32)
+        if k == MK_MECHANICAL_DIRT {
+            kit_vanilla.mc_label_sdk(th, "if_md_n", "Spawn: GAP-IF-07", lx + 76.0f32, ty + 60.0f32)
+        }
+    } else if k == MK_SEWER || k == MK_MOB_SLAUGHTER {
+        kit_vanilla.mc_progress_bar_sdk(th, "if_sw_pb", pf, 0xE8B8_38FFu32, true, marrow.rect(lx + 28.0f32, ty + 20.0f32, 8.0f32, 58.0f32))
+        draw_tank(th, chan, SCR_MACHINE, 0i32, "if_sw_ta", m.tank_a, marrow.rect(lx + 48.0f32, ty + 20.0f32, 22.0f32, 58.0f32), mx, my, mut tip)
+        draw_tank(th, chan, SCR_MACHINE, 1i32, "if_sw_tb", m.tank_b, marrow.rect(lx + 78.0f32, ty + 20.0f32, 22.0f32, 58.0f32), mx, my, mut tip)
+        kit_vanilla.mc_label_sdk(th, "if_sw_la", "${m.tank_a.amount} mB", lx + 108.0f32, ty + 32.0f32)
+        kit_vanilla.mc_label_sdk(th, "if_sw_lb", "${m.tank_b.amount} mB", lx + 108.0f32, ty + 52.0f32)
+    } else if k == MK_SEWAGE_COMPOSTER || k == MK_SLUDGE_REFINER {
+        draw_tank(th, chan, SCR_MACHINE, 0i32, "if_sc_ta", m.tank_a, marrow.rect(lx + 28.0f32, ty + 20.0f32, 18.0f32, 58.0f32), mx, my, mut tip)
+        kit_vanilla.mc_progress_arrow_sdk("if_sc_ar", pf, lx + 52.0f32, ty + 40.0f32)
+        let cols: u16 = if k == MK_SLUDGE_REFINER { 5u16 } else { 4u16 }
+        draw_slot_grid(th, chan, SCR_MACHINE, m.slots, 0u16, sp.out_slots.to_u16(), cols, marrow.SLOT_FLAG_OUTPUT, lx + 82.0f32, ty + 22.0f32, "if_sco", mut hov, mx, my)
+    } else if k == MK_BIOREACTOR {
+        draw_tank(th, chan, SCR_MACHINE, 0i32, "if_br_ta", m.tank_a, marrow.rect(lx + 28.0f32, ty + 20.0f32, 18.0f32, 58.0f32), mx, my, mut tip)
+        draw_slot_grid(th, chan, SCR_MACHINE, m.slots, 0u16, 9u16, 3u16, 0u8, lx + 54.0f32, ty + 22.0f32, "if_bri", mut hov, mx, my)
+        kit_vanilla.mc_progress_arrow_sdk("if_br_ar", pf, lx + 112.0f32, ty + 40.0f32)
+        draw_tank(th, chan, SCR_MACHINE, 1i32, "if_br_tb", m.tank_b, marrow.rect(lx + 140.0f32, ty + 20.0f32, 18.0f32, 58.0f32), mx, my, mut tip)
+        let ef: f32 = m.aux_i32.to_f32() / 9.0f32
+        let efr: marrow.Rect = marrow.rect(lx + 164.0f32, ty + 20.0f32, 10.0f32, 58.0f32)
+        kit_vanilla.mc_progress_bar_sdk(th, "if_br_ef", ef, 0x55CC_55FFu32, true, efr)
+        if in_rect(mx, my, efr) { tip = "Efficiency: ${(m.aux_i32 * 100i32) / 9i32}% (${m.aux_i32}/9)" }
+    } else if k == MK_PITIFUL_GEN || k == MK_BIOFUEL_GEN || is_mycelial_gen(k) {
+        let sx: f32 = if sp.tank_a_cap > 0i32 { lx + 62.0f32 } else { lx + 48.0f32 }
+        if sp.tank_a_cap > 0i32 {
+            draw_tank(th, chan, SCR_MACHINE, 0i32, "if_gn_ta", m.tank_a, marrow.rect(lx + 32.0f32, ty + 20.0f32, 18.0f32, 58.0f32), mx, my, mut tip)
+        }
+        kit_vanilla.mc_burn_flame_sdk("if_gn_fl", pf, sx + 2.0f32, ty + 24.0f32)
+        if sp.in_slots > 0u8 {
+            draw_slot(th, chan, SCR_MACHINE, 0u8, 0u16, "if_gn_s0", m.slots[0u64], 0u8, sx, ty + 44.0f32, mut hov, mx, my)
+        }
+        if sp.out_slots > 0u8 {
+            draw_slot(th, chan, SCR_MACHINE, 0u8, 1u16, "if_gn_s1", m.slots[1u64], marrow.SLOT_FLAG_OUTPUT, sx + 24.0f32, ty + 44.0f32, mut hov, mx, my)
+        }
+        let tx: f32 = sx + (if sp.out_slots > 0u8 { 50.0f32 } else { 28.0f32 })
+        kit_vanilla.mc_label_sdk(th, "if_gn_rt", "${m.gen_rate} FE/t", tx, ty + 34.0f32)
+        kit_vanilla.mc_label_sdk(th, "if_gn_tk", "${m.progress} t", tx, ty + 48.0f32)
+    } else if k == MK_MYCELIAL_REACTOR {
+        let mask: u16 = (m.aux_i32 & 0xFFFFi32).to_u16()
+        let gi: u8 = 0u8
+        while gi < 16u8 {
+            let col: u8 = gi % 4u8
+            let row: u8 = gi / 4u8
+            let on: bool = (mask & (1u16 << gi.to_u16())) != 0u16
+            let cr: marrow.Rect = marrow.rect(lx + 32.0f32 + col.to_f32() * 22.0f32, ty + 20.0f32 + row.to_f32() * 16.0f32, 20.0f32, 14.0f32)
+            flat_rect(cr, 0x0606_06FFu32)
+            flat_rect(marrow.rect(cr.x + 1.0f32, cr.y + 1.0f32, cr.w - 2.0f32, cr.h - 2.0f32), if on { 0x3A9E_4EFFu32 } else { 0x3A3A_3EFFu32 })
+            marrow.Ui.glyph_run("if_mr_${gi}", myc_code(gi), cr.x + 4.0f32, cr.y + 3.0f32, 0u8, 1.0f32, 0xFFFF_FFFFu32, marrow.GLYPH_FLAG_SHADOW)
+            if in_rect(mx, my, cr) {
+                tip = "${machine_title(MK_MYC_FURNACE + gi)}: ${if on { "Active" } else { "Idle" }}"
+            }
+            gi += 1u8
+        }
+        let ac: u8 = popcount_u16(mask)
+        kit_vanilla.mc_label_sdk(th, "if_mr_c", "${ac}/16 Active", lx + 126.0f32, ty + 28.0f32)
+        kit_vanilla.mc_label_sdk(th, "if_mr_r", "${fmt_compact_i64(m.gen_rate)} FE/t", lx + 126.0f32, ty + 44.0f32)
+        kit_vanilla.mc_label_sdk(th, "if_mr_s", if ac == 16u8 { "ONLINE" } else { "STANDBY" }, lx + 126.0f32, ty + 60.0f32)
+    } else if k == MK_STONEWORK_FACTORY {
+        draw_tank(th, chan, SCR_MACHINE, 0i32, "if_st_ta", m.tank_a, marrow.rect(lx + 26.0f32, ty + 20.0f32, 16.0f32, 28.0f32), mx, my, mut tip)
+        draw_tank(th, chan, SCR_MACHINE, 1i32, "if_st_tb", m.tank_b, marrow.rect(lx + 26.0f32, ty + 50.0f32, 16.0f32, 28.0f32), mx, my, mut tip)
+        let col: u16 = 0u16
+        while col < 5u16 {
+            let cx: f32 = lx + 50.0f32 + col.to_f32() * 30.0f32
+            let fl: u8 = if col == 4u16 { marrow.SLOT_FLAG_OUTPUT } else { 0u8 }
+            draw_slot(th, chan, SCR_MACHINE, 0u8, col * 2u16, "if_st_${col}a", m.slots[(col * 2u16).to_u64()], fl, cx, ty + 20.0f32, mut hov, mx, my)
+            draw_slot(th, chan, SCR_MACHINE, 0u8, col * 2u16 + 1u16, "if_st_${col}b", m.slots[(col * 2u16 + 1u16).to_u64()], fl, cx, ty + 38.0f32, mut hov, mx, my)
+            col += 1u16
+        }
+        let gbtn: marrow.Rect = marrow.rect(lx + 47.0f32, ty + 60.0f32, 24.0f32, 16.0f32)
+        if kit_vanilla.mc_button_sdk(th, "if_st_g", "G${m.mode_e + 1u8}", true, gbtn) { send_btn(chan, SCR_MACHINE, BTN_MODE_E, 1i32) }
+        if in_rect(mx, my, gbtn) { tip = "Cycle generator block" }
+        let modes: [(u8, u16); 4] = [(m.mode_a, BTN_MODE_A), (m.mode_b, BTN_MODE_B), (m.mode_c, BTN_MODE_C), (m.mode_d, BTN_MODE_D)]
+        let si: u64 = 0u64
+        while si < 4u64 {
+            let (mv, bid) = modes[si]
+            let br: marrow.Rect = marrow.rect(lx + 77.0f32 + si.to_f32() * 30.0f32, ty + 60.0f32, 24.0f32, 16.0f32)
+            if kit_vanilla.mc_button_sdk(th, "if_st_m${si}", sw_short(mv), true, br) { send_btn(chan, SCR_MACHINE, bid, 1i32) }
+            if in_rect(mx, my, br) { tip = "Stage ${si + 1u64}: ${sw_short(mv)}" }
+            si += 1u64
+        }
+    } else if k == MK_DYE_MIXER {
+        draw_slot_grid(th, chan, SCR_MACHINE, m.slots, 0u16, 3u16, 1u16, 0u8, lx + 30.0f32, ty + 20.0f32, "if_dmi", mut hov, mx, my)
+        kit_vanilla.mc_progress_bar_sdk(th, "if_dm_r", m.bars[0u64].to_f32() / 300.0f32, 0xD830_30FFu32, true, marrow.rect(lx + 54.0f32, ty + 20.0f32, 8.0f32, 54.0f32))
+        kit_vanilla.mc_progress_bar_sdk(th, "if_dm_g", m.bars[1u64].to_f32() / 300.0f32, 0x30C0_30FFu32, true, marrow.rect(lx + 66.0f32, ty + 20.0f32, 8.0f32, 54.0f32))
+        kit_vanilla.mc_progress_bar_sdk(th, "if_dm_b", m.bars[2u64].to_f32() / 300.0f32, 0x3060_E0FFu32, true, marrow.rect(lx + 78.0f32, ty + 20.0f32, 8.0f32, 54.0f32))
+        kit_vanilla.mc_progress_arrow_sdk("if_dm_ar", pf, lx + 94.0f32, ty + 48.0f32)
+        if kit_vanilla.mc_button_sdk(th, "if_dm_p", "<", true, marrow.rect(lx + 120.0f32, ty + 22.0f32, 14.0f32, 16.0f32)) { send_btn(chan, SCR_MACHINE, BTN_MODE_A, -1i32) }
+        marrow.Ui.item("if_dm_pv", stack_to_item_view(stack_new(dye_item_hash(m.mode_a & 15u8), 1i32, 0u32)), marrow.rect(lx + 137.0f32, ty + 22.0f32, 16.0f32, 16.0f32))
+        if kit_vanilla.mc_button_sdk(th, "if_dm_n", ">", true, marrow.rect(lx + 156.0f32, ty + 22.0f32, 14.0f32, 16.0f32)) { send_btn(chan, SCR_MACHINE, BTN_MODE_A, 1i32) }
+        draw_slot(th, chan, SCR_MACHINE, 0u8, 3u16, "if_dmo", m.slots[3u64], marrow.SLOT_FLAG_OUTPUT, lx + 136.0f32, ty + 48.0f32, mut hov, mx, my)
+    } else if k == MK_RESOURCEFUL_FURNACE {
+        draw_slot_grid(th, chan, SCR_MACHINE, m.slots, 0u16, 3u16, 1u16, 0u8, lx + 36.0f32, ty + 22.0f32, "if_rfi", mut hov, mx, my)
+        kit_vanilla.mc_progress_arrow_sdk("if_rf_ar", pf, lx + 64.0f32, ty + 40.0f32)
+        draw_slot_grid(th, chan, SCR_MACHINE, m.slots, 3u16, 3u16, 1u16, marrow.SLOT_FLAG_OUTPUT, lx + 98.0f32, ty + 22.0f32, "if_rfo", mut hov, mx, my)
+        draw_tank(th, chan, SCR_MACHINE, 0i32, "if_rf_ta", m.tank_a, marrow.rect(lx + 136.0f32, ty + 20.0f32, 18.0f32, 58.0f32), mx, my, mut tip)
+    } else if k == MK_SPORES_RECREATOR {
+        draw_tank(th, chan, SCR_MACHINE, 0i32, "if_sr_ta", m.tank_a, marrow.rect(lx + 28.0f32, ty + 20.0f32, 18.0f32, 58.0f32), mx, my, mut tip)
+        draw_slot_grid(th, chan, SCR_MACHINE, m.slots, 0u16, 3u16, 1u16, 0u8, lx + 54.0f32, ty + 22.0f32, "if_sri", mut hov, mx, my)
+        kit_vanilla.mc_progress_arrow_sdk("if_sr_ar", pf, lx + 80.0f32, ty + 40.0f32)
+        draw_slot_grid(th, chan, SCR_MACHINE, m.slots, 3u16, 9u16, 3u16, marrow.SLOT_FLAG_OUTPUT, lx + 112.0f32, ty + 22.0f32, "if_sro", mut hov, mx, my)
+    } else if k == MK_WASHING_FACTORY {
+        draw_slot(th, chan, SCR_MACHINE, 0u8, 0u16, "if_wf_s0", m.slots[0u64], 0u8, lx + 36.0f32, ty + 40.0f32, mut hov, mx, my)
+        draw_tank(th, chan, SCR_MACHINE, 0i32, "if_wf_ta", m.tank_a, marrow.rect(lx + 64.0f32, ty + 20.0f32, 18.0f32, 58.0f32), mx, my, mut tip)
+        kit_vanilla.mc_progress_arrow_sdk("if_wf_ar", pf, lx + 94.0f32, ty + 40.0f32)
+        draw_tank(th, chan, SCR_MACHINE, 1i32, "if_wf_tb", m.tank_b, marrow.rect(lx + 130.0f32, ty + 20.0f32, 18.0f32, 58.0f32), mx, my, mut tip)
+    } else if k == MK_FERMENTATION_STATION {
+        draw_tank(th, chan, SCR_MACHINE, 0i32, "if_fm_ta", m.tank_a, marrow.rect(lx + 30.0f32, ty + 20.0f32, 18.0f32, 58.0f32), mx, my, mut tip)
+        draw_tank(th, chan, SCR_MACHINE, 2i32, "if_fm_tc", m.tank_c, marrow.rect(lx + 84.0f32, ty + 48.0f32, 18.0f32, 30.0f32), mx, my, mut tip)
+        kit_vanilla.mc_progress_arrow_sdk("if_fm_ar", pf, lx + 81.0f32, ty + 24.0f32)
+        draw_tank(th, chan, SCR_MACHINE, 1i32, "if_fm_tb", m.tank_b, marrow.rect(lx + 140.0f32, ty + 20.0f32, 18.0f32, 58.0f32), mx, my, mut tip)
+        let plbl: str = "${(m.mode_a & 3u8) + 2u8}x"
+        if kit_vanilla.mc_button_sdk(th, "if_fm_p", plbl, true, marrow.rect(lx + 54.0f32, ty + 52.0f32, 24.0f32, 16.0f32)) { send_btn(chan, SCR_MACHINE, BTN_MODE_A, 1i32) }
+        let slbl: str = if (m.mode_b % 3u8) == 0u8 { "FL" } else if (m.mode_b % 3u8) == 1u8 { "HF" } else { "1B" }
+        if kit_vanilla.mc_button_sdk(th, "if_fm_s", slbl, true, marrow.rect(lx + 108.0f32, ty + 52.0f32, 24.0f32, 16.0f32)) { send_btn(chan, SCR_MACHINE, BTN_MODE_B, 1i32) }
+    } else if k == MK_FLUID_SIEVING {
+        draw_tank(th, chan, SCR_MACHINE, 0i32, "if_fs_ta", m.tank_a, marrow.rect(lx + 30.0f32, ty + 20.0f32, 18.0f32, 58.0f32), mx, my, mut tip)
+        draw_slot_grid(th, chan, SCR_MACHINE, m.slots, 0u16, 4u16, 2u16, 0u8, lx + 58.0f32, ty + 30.0f32, "if_fsi", mut hov, mx, my)
+        kit_vanilla.mc_progress_arrow_sdk("if_fs_ar", pf, lx + 102.0f32, ty + 40.0f32)
+        draw_slot(th, chan, SCR_MACHINE, 0u8, 4u16, "if_fso", m.slots[4u64], marrow.SLOT_FLAG_OUTPUT, lx + 136.0f32, ty + 40.0f32, mut hov, mx, my)
+    } else if k == MK_ORE_LASER_BASE {
+        kit_vanilla.mc_progress_bar_sdk(th, "if_ol_pb", pf, 0x00E5_FFFFu32, true, marrow.rect(lx + 10.0f32, ty + 20.0f32, 10.0f32, 54.0f32))
+        draw_slot_grid(th, chan, SCR_MACHINE, m.slots, 0u16, 6u16, 2u16, 0u8, lx + 28.0f32, ty + 20.0f32, "if_oll", mut hov, mx, my)
+        draw_slot_grid(th, chan, SCR_MACHINE, m.slots, 6u16, 15u16, 5u16, marrow.SLOT_FLAG_OUTPUT, lx + 74.0f32, ty + 20.0f32, "if_olo", mut hov, mx, my)
+        if kit_vanilla.mc_button_sdk(th, "if_ol_m10", "-10", true, marrow.rect(lx + 28.0f32, ty + 76.0f32, 24.0f32, 13.0f32)) { send_btn(chan, SCR_MACHINE, BTN_AUX_DELTA, -10i32) }
+        if kit_vanilla.mc_button_sdk(th, "if_ol_m1", "-1", true, marrow.rect(lx + 54.0f32, ty + 76.0f32, 18.0f32, 13.0f32)) { send_btn(chan, SCR_MACHINE, BTN_AUX_DELTA, -1i32) }
+        kit_vanilla.mc_label_sdk(th, "if_ol_y", "Y:${m.aux_i32}", lx + 78.0f32, ty + 79.0f32)
+        if kit_vanilla.mc_button_sdk(th, "if_ol_p1", "+1", true, marrow.rect(lx + 120.0f32, ty + 76.0f32, 18.0f32, 13.0f32)) { send_btn(chan, SCR_MACHINE, BTN_AUX_DELTA, 1i32) }
+        if kit_vanilla.mc_button_sdk(th, "if_ol_p10", "+10", true, marrow.rect(lx + 140.0f32, ty + 76.0f32, 24.0f32, 13.0f32)) { send_btn(chan, SCR_MACHINE, BTN_AUX_DELTA, 10i32) }
+    } else if k == MK_FLUID_LASER_BASE {
+        draw_slot(th, chan, SCR_MACHINE, 0u8, 0u16, "if_fl_l", m.slots[0u64], 0u8, lx + 42.0f32, ty + 36.0f32, mut hov, mx, my)
+        kit_vanilla.mc_progress_arrow_sdk("if_fl_ar", pf, lx + 70.0f32, ty + 36.0f32)
+        draw_tank(th, chan, SCR_MACHINE, 0i32, "if_fl_ta", m.tank_a, marrow.rect(lx + 106.0f32, ty + 20.0f32, 22.0f32, 54.0f32), mx, my, mut tip)
+        if kit_vanilla.mc_button_sdk(th, "if_fl_m10", "-10", true, marrow.rect(lx + 24.0f32, ty + 76.0f32, 24.0f32, 13.0f32)) { send_btn(chan, SCR_MACHINE, BTN_AUX_DELTA, -10i32) }
+        kit_vanilla.mc_label_sdk(th, "if_fl_y", "Y:${m.aux_i32}", lx + 56.0f32, ty + 79.0f32)
+        if kit_vanilla.mc_button_sdk(th, "if_fl_p10", "+10", true, marrow.rect(lx + 100.0f32, ty + 76.0f32, 24.0f32, 13.0f32)) { send_btn(chan, SCR_MACHINE, BTN_AUX_DELTA, 10i32) }
+    } else if k == MK_LASER_DRILL {
+        kit_vanilla.mc_progress_bar_sdk(th, "if_ld_pb", pf, 0x00E5_FFFFu32, true, marrow.rect(lx + 28.0f32, ty + 20.0f32, 8.0f32, 58.0f32))
+        kit_vanilla.mc_label_sdk(th, "if_ld_t0", "Target Laser Base:", lx + 46.0f32, ty + 30.0f32)
+        let ts: str = if m.has_target { "${m.target.x}, ${m.target.y}, ${m.target.z}" } else { "Not found" }
+        kit_vanilla.mc_label_sdk(th, "if_ld_t1", ts, lx + 46.0f32, ty + 46.0f32)
+    } else if k == MK_WITHER_BUILDER {
+        draw_slot_grid(th, chan, SCR_MACHINE, m.slots, 0u16, 3u16, 3u16, 0u8, lx + 68.0f32, ty + 20.0f32, "if_wbs", mut hov, mx, my)
+        draw_slot_grid(th, chan, SCR_MACHINE, m.slots, 3u16, 3u16, 3u16, 0u8, lx + 68.0f32, ty + 38.0f32, "if_wbm", mut hov, mx, my)
+        draw_slot(th, chan, SCR_MACHINE, 0u8, 6u16, "if_wbb", m.slots[6u64], 0u8, lx + 86.0f32, ty + 56.0f32, mut hov, mx, my)
+    } else if k == MK_PLANT_SOWER {
+        draw_slot_grid(th, chan, SCR_MACHINE, m.slots, 0u16, 9u16, 3u16, 0u8, lx + 68.0f32, ty + 22.0f32, "if_ps", mut hov, mx, my)
+    } else if k == MK_HYDROPONIC_BED {
+        draw_tank(th, chan, SCR_MACHINE, 0i32, "if_hb_ta", m.tank_a, marrow.rect(lx + 28.0f32, ty + 20.0f32, 16.0f32, 34.0f32), mx, my, mut tip)
+        draw_tank(th, chan, SCR_MACHINE, 1i32, "if_hb_tb", m.tank_b, marrow.rect(lx + 28.0f32, ty + 56.0f32, 16.0f32, 22.0f32), mx, my, mut tip)
+        draw_slot(th, chan, SCR_MACHINE, 0u8, 0u16, "if_hb_p", m.slots[0u64], 0u8, lx + 50.0f32, ty + 40.0f32, mut hov, mx, my)
+        draw_slot_grid(th, chan, SCR_MACHINE, m.slots, 1u16, 15u16, 5u16, marrow.SLOT_FLAG_OUTPUT, lx + 74.0f32, ty + 22.0f32, "if_hbo", mut hov, mx, my)
+    } else if k == MK_SIM_HYDROPONIC_BED {
+        draw_slot(th, chan, SCR_MACHINE, 0u8, 0u16, "if_sh_p", m.slots[0u64], 0u8, lx + 30.0f32, ty + 26.0f32, mut hov, mx, my)
+        draw_slot(th, chan, SCR_MACHINE, 0u8, 1u16, "if_sh_s", m.slots[1u64], 0u8, lx + 30.0f32, ty + 50.0f32, mut hov, mx, my)
+        draw_slot_grid(th, chan, SCR_MACHINE, m.slots, 2u16, 21u16, 7u16, marrow.SLOT_FLAG_OUTPUT, lx + 56.0f32, ty + 22.0f32, "if_sho", mut hov, mx, my)
+    } else if k == MK_PLANT_GATHERER {
+        draw_tank(th, chan, SCR_MACHINE, 0i32, "if_pg_ta", m.tank_a, marrow.rect(lx + 28.0f32, ty + 20.0f32, 16.0f32, 58.0f32), mx, my, mut tip)
+        draw_tank(th, chan, SCR_MACHINE, 1i32, "if_pg_tb", m.tank_b, marrow.rect(lx + 48.0f32, ty + 20.0f32, 16.0f32, 58.0f32), mx, my, mut tip)
+        draw_slot_grid(th, chan, SCR_MACHINE, m.slots, 0u16, 15u16, 5u16, marrow.SLOT_FLAG_OUTPUT, lx + 72.0f32, ty + 22.0f32, "if_pgo", mut hov, mx, my)
+    } else if k == MK_ANIMAL_RANCHER || k == MK_MOB_CRUSHER {
+        draw_tank(th, chan, SCR_MACHINE, 0i32, "if_ar_ta", m.tank_a, marrow.rect(lx + 28.0f32, ty + 20.0f32, 18.0f32, 58.0f32), mx, my, mut tip)
+        let cols: u16 = if k == MK_MOB_CRUSHER { 6u16 } else { 5u16 }
+        draw_slot_grid(th, chan, SCR_MACHINE, m.slots, 0u16, sp.out_slots.to_u16(), cols, marrow.SLOT_FLAG_OUTPUT, lx + 54.0f32, ty + 22.0f32, "if_aro", mut hov, mx, my)
+    } else if k == MK_ANIMAL_BABY_SEP {
+        let lbl: str = if m.mode_a == 0u8 { "Move: Babies" } else { "Move: Adults" }
+        if kit_vanilla.mc_button_sdk(th, "if_bs_m", lbl, true, marrow.rect(lx + 48.0f32, ty + 38.0f32, 100.0f32, 20.0f32)) {
+            send_btn(chan, SCR_MACHINE, BTN_MODE_A, 1i32)
+        }
+    } else if k == MK_MOB_DUPLICATOR {
+        draw_tank(th, chan, SCR_MACHINE, 0i32, "if_dp_ta", m.tank_a, marrow.rect(lx + 32.0f32, ty + 20.0f32, 18.0f32, 58.0f32), mx, my, mut tip)
+        draw_slot(th, chan, SCR_MACHINE, 0u8, 0u16, "if_dp_s0", m.slots[0u64], 0u8, lx + 64.0f32, ty + 38.0f32, mut hov, mx, my)
+        let elbl: str = if m.mode_a != 0u8 { "Exact: ON" } else { "Exact: OFF" }
+        if kit_vanilla.mc_button_sdk(th, "if_dp_ex", elbl, true, marrow.rect(lx + 92.0f32, ty + 38.0f32, 72.0f32, 18.0f32)) {
+            send_btn(chan, SCR_MACHINE, BTN_MODE_A, 1i32)
+        }
+    } else if k == MK_MOB_DETECTOR {
+        draw_slot(th, chan, SCR_MACHINE, 0u8, 0u16, "if_dt_s0", m.slots[0u64], 0u8, lx + 48.0f32, ty + 38.0f32, mut hov, mx, my)
+        kit_vanilla.mc_label_sdk(th, "if_dt_l", "Signal: ${m.aux_i32} / 15", lx + 76.0f32, ty + 43.0f32)
+    } else if k == MK_STASIS_CHAMBER {
+        kit_vanilla.mc_progress_bar_sdk(th, "if_sc2_pb", pf, 0x88FF_FFFFu32, true, marrow.rect(lx + 28.0f32, ty + 20.0f32, 8.0f32, 58.0f32))
+        kit_vanilla.mc_label_sdk(th, "if_sc2_l", "3x3x3 Stasis & Heal", lx + 48.0f32, ty + 36.0f32)
+        kit_vanilla.mc_label_sdk(th, "if_sc2_n", "NoAI: GAP-IF-02", lx + 48.0f32, ty + 52.0f32)
+    } else if k == MK_ENCHANT_SORTER {
+        draw_slot(th, chan, SCR_MACHINE, 0u8, 0u16, "if_es_i", m.slots[0u64], 0u8, lx + 36.0f32, ty + 40.0f32, mut hov, mx, my)
+        kit_vanilla.mc_progress_arrow_sdk("if_es_ar", pf, lx + 62.0f32, ty + 40.0f32)
+        draw_slot_grid(th, chan, SCR_MACHINE, m.slots, 1u16, 4u16, 4u16, marrow.SLOT_FLAG_OUTPUT, lx + 94.0f32, ty + 24.0f32, "if_esn", mut hov, mx, my)
+        draw_slot_grid(th, chan, SCR_MACHINE, m.slots, 5u16, 4u16, 4u16, marrow.SLOT_FLAG_OUTPUT, lx + 94.0f32, ty + 54.0f32, "if_ese", mut hov, mx, my)
+    } else if k == MK_ENCHANT_APPLICATOR {
+        draw_tank(th, chan, SCR_MACHINE, 0i32, "if_ea_ta", m.tank_a, marrow.rect(lx + 28.0f32, ty + 20.0f32, 18.0f32, 58.0f32), mx, my, mut tip)
+        draw_slot(th, chan, SCR_MACHINE, 0u8, 0u16, "if_ea_0", m.slots[0u64], 0u8, lx + 56.0f32, ty + 40.0f32, mut hov, mx, my)
+        draw_slot(th, chan, SCR_MACHINE, 0u8, 1u16, "if_ea_1", m.slots[1u64], 0u8, lx + 80.0f32, ty + 40.0f32, mut hov, mx, my)
+        kit_vanilla.mc_progress_arrow_sdk("if_ea_ar", pf, lx + 106.0f32, ty + 40.0f32)
+        draw_slot(th, chan, SCR_MACHINE, 0u8, 2u16, "if_ea_2", m.slots[2u64], marrow.SLOT_FLAG_OUTPUT, lx + 138.0f32, ty + 40.0f32, mut hov, mx, my)
+    } else if k == MK_ENCHANT_EXTRACTOR {
+        draw_slot(th, chan, SCR_MACHINE, 0u8, 0u16, "if_ee_0", m.slots[0u64], 0u8, lx + 32.0f32, ty + 24.0f32, mut hov, mx, my)
+        draw_slot(th, chan, SCR_MACHINE, 0u8, 1u16, "if_ee_1", m.slots[1u64], 0u8, lx + 32.0f32, ty + 54.0f32, mut hov, mx, my)
+        kit_vanilla.mc_progress_arrow_sdk("if_ee_ar", pf, lx + 56.0f32, ty + 40.0f32)
+        draw_slot_grid(th, chan, SCR_MACHINE, m.slots, 2u16, 3u16, 3u16, marrow.SLOT_FLAG_OUTPUT, lx + 86.0f32, ty + 24.0f32, "if_eei", mut hov, mx, my)
+        draw_slot_grid(th, chan, SCR_MACHINE, m.slots, 5u16, 3u16, 3u16, marrow.SLOT_FLAG_OUTPUT, lx + 86.0f32, ty + 54.0f32, "if_eeb", mut hov, mx, my)
+        draw_tank(th, chan, SCR_MACHINE, 0i32, "if_ee_ta", m.tank_a, marrow.rect(lx + 148.0f32, ty + 20.0f32, 18.0f32, 58.0f32), mx, my, mut tip)
+    } else if k == MK_ENCHANT_FACTORY {
+        draw_tank(th, chan, SCR_MACHINE, 0i32, "if_ef_ta", m.tank_a, marrow.rect(lx + 28.0f32, ty + 20.0f32, 18.0f32, 58.0f32), mx, my, mut tip)
+        draw_slot(th, chan, SCR_MACHINE, 0u8, 0u16, "if_ef_0", m.slots[0u64], 0u8, lx + 62.0f32, ty + 48.0f32, mut hov, mx, my)
+        kit_vanilla.mc_progress_arrow_sdk("if_ef_ar", pf, lx + 90.0f32, ty + 48.0f32)
+        draw_slot(th, chan, SCR_MACHINE, 0u8, 1u16, "if_ef_1", m.slots[1u64], marrow.SLOT_FLAG_OUTPUT, lx + 124.0f32, ty + 48.0f32, mut hov, mx, my)
+        if kit_vanilla.mc_button_sdk(th, "if_ef_m", "-", true, marrow.rect(lx + 62.0f32, ty + 24.0f32, 18.0f32, 16.0f32)) { send_btn(chan, SCR_MACHINE, BTN_AUX_DELTA, -1i32) }
+        kit_vanilla.mc_label_sdk(th, "if_ef_l", "Lv ${m.aux_i32}", lx + 86.0f32, ty + 28.0f32)
+        if kit_vanilla.mc_button_sdk(th, "if_ef_p", "+", true, marrow.rect(lx + 124.0f32, ty + 24.0f32, 18.0f32, 16.0f32)) { send_btn(chan, SCR_MACHINE, BTN_AUX_DELTA, 1i32) }
+    } else if k == MK_INFINITY_CHARGER {
+        draw_slot(th, chan, SCR_MACHINE, 0u8, 0u16, "if_ic_0", m.slots[0u64], 0u8, lx + 84.0f32, ty + 38.0f32, mut hov, mx, my)
+        kit_vanilla.mc_label_sdk(th, "if_ic_l", "${fmt_compact_i64(m.energy)} FE", lx + 56.0f32, ty + 64.0f32)
+    } else if k == MK_POTION_BREWER {
+        draw_tank(th, chan, SCR_MACHINE, 0i32, "if_pb_ta", m.tank_a, marrow.rect(lx + 28.0f32, ty + 20.0f32, 16.0f32, 58.0f32), mx, my, mut tip)
+        draw_slot_grid(th, chan, SCR_MACHINE, m.slots, 0u16, 6u16, 6u16, 0u8, lx + 54.0f32, ty + 20.0f32, "if_pbr", mut hov, mx, my)
+        draw_slot(th, chan, SCR_MACHINE, 0u8, 6u16, "if_pbf", m.slots[6u64], 0u8, lx + 54.0f32, ty + 48.0f32, mut hov, mx, my)
+        draw_slot(th, chan, SCR_MACHINE, 0u8, 7u16, "if_pbb", m.slots[7u64], 0u8, lx + 76.0f32, ty + 48.0f32, mut hov, mx, my)
+        draw_slot_grid(th, chan, SCR_MACHINE, m.slots, 8u16, 3u16, 3u16, marrow.SLOT_FLAG_OUTPUT, lx + 108.0f32, ty + 48.0f32, "if_pbo", mut hov, mx, my)
+    } else {
+        // Generic 6x3 grid (Plant Fertilizer, Animal Feeder, Block Placer, Block Breaker, Marine Fisher)
+        let cnt: u16 = (sp.in_slots + sp.out_slots).to_u16()
+        let fl: u8 = if sp.in_slots == 0u8 { marrow.SLOT_FLAG_OUTPUT } else { 0u8 }
+        draw_slot_grid(th, chan, SCR_MACHINE, m.slots, 0u16, cnt, 6u16, fl, lx + 38.0f32, ty + 22.0f32, "if_gn", mut hov, mx, my)
+    }
+
+    // Right-side docked control & Addons tray
+    let tx: f32 = lx + pw + 2.0f32
+    let has_third: bool = sp.range_type != RNG_NONE || k == MK_DISSOLUTION_CHAMBER || k == MK_BIOREACTOR || k == MK_POTION_BREWER || k == MK_ENCHANT_EXTRACTOR
+    let tray_h: f32 = if sp.has_addons { 152.0f32 } else if has_third { 72.0f32 } else { 52.0f32 }
+    let tray: marrow.Rect = marrow.rect(tx, ty, 30.0f32, tray_h)
+    marrow.Ui.r#region("if_tray_excl", tray, true)
+    kit_vanilla.container_panel_sdk(th, "if_tray", "", tray)
+    let by: f32 = ty + 8.0f32
+    let rsr: marrow.Rect = marrow.rect(tx + 5.0f32, by, 20.0f32, 16.0f32)
+    if kit_vanilla.mc_button_sdk(th, "if_btn_rs", rs_short(m.rs_mode), true, rsr) { send_btn(chan, SCR_MACHINE, BTN_RS_MODE, 0i32) }
+    if in_rect(mx, my, rsr) { tip = rs_tip(m.rs_mode).clone() }
+    by += 19.0f32
+    let ior: marrow.Rect = marrow.rect(tx + 5.0f32, by, 20.0f32, 16.0f32)
+    if kit_vanilla.mc_button_sdk(th, "if_btn_io", "IO", true, ior) { st.ui.io_panel_open = !st.ui.io_panel_open }
+    if in_rect(mx, my, ior) { tip = "Sided I/O Config" }
+    by += 19.0f32
+    if sp.range_type != RNG_NONE {
+        let arr: marrow.Rect = marrow.rect(tx + 5.0f32, by, 20.0f32, 16.0f32)
+        if kit_vanilla.mc_button_sdk(th, "if_btn_ar", if m.show_area { "A+" } else { "A-" }, true, arr) { send_btn(chan, SCR_MACHINE, BTN_SHOW_AREA, 0i32) }
+        if in_rect(mx, my, arr) { tip = if m.show_area { "Working Area: Shown" } else { "Working Area: Hidden" } }
+        by += 19.0f32
+    } else if k == MK_DISSOLUTION_CHAMBER || k == MK_BIOREACTOR || k == MK_POTION_BREWER {
+        let lkr: marrow.Rect = marrow.rect(tx + 5.0f32, by, 20.0f32, 16.0f32)
+        if kit_vanilla.mc_button_sdk(th, "if_btn_lk", if m.locked { "L+" } else { "L-" }, true, lkr) { send_btn(chan, SCR_MACHINE, BTN_LOCK, 0i32) }
+        if in_rect(mx, my, lkr) { tip = if m.locked { "Slots: Locked" } else { "Slots: Unlocked" } }
+        by += 19.0f32
+    } else if k == MK_ENCHANT_EXTRACTOR {
+        let emr: marrow.Rect = marrow.rect(tx + 5.0f32, by, 20.0f32, 16.0f32)
+        if kit_vanilla.mc_button_sdk(th, "if_btn_em", if m.mode_a != 0u8 { "XP" } else { "BK" }, true, emr) { send_btn(chan, SCR_MACHINE, BTN_MODE_A, 1i32) }
+        if in_rect(mx, my, emr) { tip = if m.mode_a != 0u8 { "Extract to Essence" } else { "Extract to Book" } }
+        by += 19.0f32
+    }
+    if sp.has_addons {
+        let ai: u16 = 0u16
+        while ai < 3u16 {
+            let ay: f32 = ty + 88.0f32 + ai.to_f32() * 19.0f32
+            draw_slot(th, chan, SCR_MACHINE, 2u8, ai, "if_ad_${ai}", m.addons[ai.to_u64()], 0u8, tx + 6.0f32, ay, mut hov, mx, my)
+            if stack_is_empty(m.addons[ai.to_u64()]) && in_rect(mx, my, marrow.rect(tx + 6.0f32, ay, 18.0f32, 18.0f32)) {
+                tip = "Addon Slot"
+            }
+            ai += 1u16
+        }
+    }
+
+    if st.ui.io_panel_open {
+        draw_side_io_drawer(th, chan, m, mut st.ui, lx, ty, mx, my, mut tip)
+    }
+
+    draw_player_inv(th, chan, SCR_MACHINE, pid, inv_x, inv_y, 0xFFFFu16, mut hov, mx, my)
+    let carried: IfStack = if find_session(st.sessions.view_of(), pid) is .Some(si) { st.sessions[si].carried } else { stack_empty() }
+    draw_carried_and_tip(carried, hov, tip, vw, vh, mx, my)
+}
+
+priv fn render_face_attach_screen(mut st: LiveState, idx: u64, sid: u16, pid: u32, vw: f32, vh: f32, mx: f32, my: f32) needs { marrow.Ui, marrow.WorldRead, marrow.Net } {
+    let m: view MachineNode = st.machines[idx]
+    let th: kit_vanilla.VanillaTheme = kit_vanilla.VanillaTheme.light()
+    let chan: u64 = st.net_chan
+    let pw: f32 = 176.0f32
+    let ph: f32 = 176.0f32
+    let lx: f32 = snap((vw - pw) * 0.5f32)
+    let ty: f32 = snap((vh - ph) * 0.5f32)
+    draw_backdrop(vw, vh)
+    let panel: marrow.Rect = marrow.rect(lx, ty, pw, ph)
+    marrow.Ui.r#region("if_fa_excl", panel, true)
+    let title: str = if sid == SCR_CONVEYOR { "Conveyor Upgrades" } else { "Transporter Config" }
+    kit_vanilla.container_panel_sdk(th, "if_fa_panel", title, panel)
+
+    let hov: IfStack = stack_empty()
+    let tip: str = ""
+    let fc: u8 = if st.ui.face < 6u8 { st.ui.face } else { 0u8 }
+    let f: u8 = 0u8
+    while f < 6u8 {
+        let fr: marrow.Rect = marrow.rect(lx + 8.0f32 + f.to_f32() * 27.0f32, ty + 18.0f32, 25.0f32, 16.0f32)
+        if kit_vanilla.mc_tab_sdk(th, "if_faf_${f}", dir_short(f), fc == f, fr) {
+            st.ui.face = f
+            send_btn(chan, sid, BTN_SELECT_FACE, f.to_i32())
+        }
+        f += 1u8
+    }
+    let fa: FaceAttach = m.faces[fc.to_u64()]
+    if fa.kind == 0u8 {
+        kit_vanilla.mc_label_sdk(th, "if_fa_none", "No attachment on ${dir_name(fc)}", lx + 14.0f32, ty + 50.0f32)
+    } else {
+        let i: u16 = 0u16
+        while i < 8u16 {
+            let eh: u64 = fa.filter.entries[i.to_u64()]
+            let gs: IfStack = if eh != 0u64 { stack_new(eh, 1i32, 0u32) } else { stack_empty() }
+            draw_slot(th, chan, sid, 3u8, i, "if_fag_${i}", gs, marrow.SLOT_FLAG_GHOST, lx + 16.0f32 + i.to_f32() * 18.0f32, ty + 40.0f32, mut hov, mx, my)
+            i += 1u16
+        }
+        if kit_vanilla.mc_button_sdk(th, "if_fa_wl", if fa.filter.whitelist { "WL" } else { "BL" }, true, marrow.rect(lx + 16.0f32, ty + 62.0f32, 32.0f32, 16.0f32)) {
+            send_btn(chan, sid, BTN_FILTER_WL, 0i32)
+        }
+        if sid == SCR_TRANSPORTER {
+            let al: str = if fa.action == TRA_EXTRACT { "Extract" } else { "Insert" }
+            if kit_vanilla.mc_button_sdk(th, "if_fa_ac", al, true, marrow.rect(lx + 52.0f32, ty + 62.0f32, 54.0f32, 16.0f32)) {
+                send_btn(chan, sid, BTN_FACE_ACTION, 0i32)
+            }
+        } else {
+            if kit_vanilla.mc_button_sdk(th, "if_fa_pm", "-", true, marrow.rect(lx + 52.0f32, ty + 62.0f32, 16.0f32, 16.0f32)) { send_btn(chan, sid, BTN_FACE_PARAM, -1i32) }
+            kit_vanilla.mc_label_sdk(th, "if_fa_pv", "${fa.param}", lx + 72.0f32, ty + 66.0f32)
+            if kit_vanilla.mc_button_sdk(th, "if_fa_pp", "+", true, marrow.rect(lx + 88.0f32, ty + 62.0f32, 16.0f32, 16.0f32)) { send_btn(chan, sid, BTN_FACE_PARAM, 1i32) }
+        }
+        if kit_vanilla.mc_button_sdk(th, "if_fa_rm", "Remove", true, marrow.rect(lx + 112.0f32, ty + 62.0f32, 48.0f32, 16.0f32)) {
+            send_btn(chan, sid, BTN_REMOVE_FACE, 0i32)
+        }
+    }
+    draw_player_inv(th, chan, sid, pid, lx, ty + ph - 82.0f32, 0xFFFFu16, mut hov, mx, my)
+    let carried: IfStack = if find_session(st.sessions.view_of(), pid) is .Some(si) { st.sessions[si].carried } else { stack_empty() }
+    draw_carried_and_tip(carried, hov, tip, vw, vh, mx, my)
+}
+
+priv fn render_infinity_tool_screen(st: LiveState, pid: u32, vw: f32, vh: f32, mx: f32, my: f32) needs { marrow.Ui, marrow.WorldRead, marrow.Net } {
+    let slot: u16 = st.ui.item_slot
+    if slot >= 36u16 { return }
+    let held: IfStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, slot))
+    if !is_infinity_item(held.item_hash) { return }
+    let d: IfItemData = read_item_data(held.meta_id)
+    let unlocked: u8 = infinity_tier_for_power(d.energy)
+    let sel: u8 = if d.selected_tier > unlocked { unlocked } else { d.selected_tier }
+    let th: kit_vanilla.VanillaTheme = kit_vanilla.VanillaTheme.light()
+    let chan: u64 = st.net_chan
+    let pw: f32 = 188.0f32
+    let ph: f32 = 176.0f32
+    let lx: f32 = snap((vw - pw) * 0.5f32)
+    let ty: f32 = snap((vh - ph) * 0.5f32)
+    draw_backdrop(vw, vh)
+    let panel: marrow.Rect = marrow.rect(lx, ty, pw, ph)
+    marrow.Ui.r#region("if_it_excl", panel, true)
+    kit_vanilla.container_panel_sdk(th, "if_it_panel", "Infinity Tool", panel)
+
+    let hov: IfStack = stack_empty()
+    let tip: str = ""
+    let next_p: i64 = if unlocked >= TIER_ARTIFACT { INFINITY_MAX_FE } else { infinity_tier_power(unlocked + 1u8) }
+    kit_vanilla.mc_energy_bar_sdk(th, "if_it_eb", d.energy, next_p, marrow.rect(lx + 10.0f32, ty + 20.0f32, 14.0f32, 56.0f32))
+    let ft: IfTank = IfTank { fluid_hash: if_hash("biofuel"), amount: d.fluid_mb, cap: INFINITY_FUEL_CAP, ore_tag: 0u64 }
+    draw_tank(th, chan, SCR_INFINITY_TOOL, 0i32, "if_it_ft", ft, marrow.rect(lx + 28.0f32, ty + 20.0f32, 16.0f32, 56.0f32), mx, my, mut tip)
+
+    kit_vanilla.mc_label_sdk(th, "if_it_tl", "Tier: ${infinity_tier_name(sel)} / ${infinity_tier_name(unlocked)}", lx + 52.0f32, ty + 22.0f32)
+    if kit_vanilla.mc_button_sdk(th, "if_it_tm", "<", sel > 0u8, marrow.rect(lx + 52.0f32, ty + 36.0f32, 20.0f32, 16.0f32)) { send_btn(chan, SCR_INFINITY_TOOL, BTN_INF_TIER, -1i32) }
+    if kit_vanilla.mc_button_sdk(th, "if_it_tp", ">", sel < unlocked, marrow.rect(lx + 76.0f32, ty + 36.0f32, 20.0f32, 16.0f32)) { send_btn(chan, SCR_INFINITY_TOOL, BTN_INF_TIER, 1i32) }
+    let chg: bool = (d.flags & IFF_NO_CHARGE) == 0u16
+    if kit_vanilla.mc_button_sdk(th, "if_it_ch", if chg { "Chg:ON" } else { "Chg:OFF" }, true, marrow.rect(lx + 102.0f32, ty + 36.0f32, 72.0f32, 16.0f32)) { send_btn(chan, SCR_INFINITY_TOOL, BTN_INF_CHARGE, 0i32) }
+
+    if held.item_hash == if_hash("infinity_hammer") {
+        kit_vanilla.mc_label_sdk(th, "if_it_bh", "Beheading: ${d.sub_a}", lx + 52.0f32, ty + 60.0f32)
+        if kit_vanilla.mc_button_sdk(th, "if_it_bm", "-", true, marrow.rect(lx + 132.0f32, ty + 56.0f32, 18.0f32, 16.0f32)) { send_btn(chan, SCR_INFINITY_TOOL, BTN_INF_SUB_A, -1i32) }
+        if kit_vanilla.mc_button_sdk(th, "if_it_bp", "+", true, marrow.rect(lx + 154.0f32, ty + 56.0f32, 18.0f32, 16.0f32)) { send_btn(chan, SCR_INFINITY_TOOL, BTN_INF_SUB_A, 1i32) }
+    } else if held.item_hash == if_hash("infinity_launcher") {
+        let pn: str = if d.sub_a == 1u8 { "Capture" } else if d.sub_a == 2u8 { "Explosive" } else { "Release" }
+        if kit_vanilla.mc_button_sdk(th, "if_it_pl", "Mode: ${pn}", true, marrow.rect(lx + 52.0f32, ty + 56.0f32, 120.0f32, 16.0f32)) { send_btn(chan, SCR_INFINITY_TOOL, BTN_INF_SUB_A, 1i32) }
+    } else if held.item_hash == if_hash("infinity_trident") {
+        if kit_vanilla.mc_button_sdk(th, "if_it_ly", "Loy:${d.sub_a}", true, marrow.rect(lx + 52.0f32, ty + 56.0f32, 38.0f32, 16.0f32)) { send_btn(chan, SCR_INFINITY_TOOL, BTN_INF_SUB_A, 1i32) }
+        if kit_vanilla.mc_button_sdk(th, "if_it_rp", "Rip:${d.sub_b}", true, marrow.rect(lx + 94.0f32, ty + 56.0f32, 38.0f32, 16.0f32)) { send_btn(chan, SCR_INFINITY_TOOL, BTN_INF_SUB_B, 1i32) }
+        let cn: bool = (d.flags & IFF_CHANNELING) != 0u16
+        if kit_vanilla.mc_button_sdk(th, "if_it_cn", if cn { "Ch+" } else { "Ch-" }, true, marrow.rect(lx + 136.0f32, ty + 56.0f32, 38.0f32, 16.0f32)) { send_btn(chan, SCR_INFINITY_TOOL, BTN_INF_SPECIAL, 0i32) }
+    } else {
+        kit_vanilla.mc_label_sdk(th, "if_it_fe", "${fmt_compact_i64(d.energy)} FE", lx + 52.0f32, ty + 60.0f32)
+    }
+
+    draw_player_inv(th, chan, SCR_INFINITY_TOOL, pid, lx + 6.0f32, ty + ph - 82.0f32, slot, mut hov, mx, my)
+    let carried: IfStack = if find_session(st.sessions.view_of(), pid) is .Some(si) { st.sessions[si].carried } else { stack_empty() }
+    draw_carried_and_tip(carried, hov, tip, vw, vh, mx, my)
+}
+
+priv fn render_backpack_screen(st: LiveState, pid: u32, vw: f32, vh: f32, mx: f32, my: f32) needs { marrow.Ui, marrow.WorldRead, marrow.Net } {
+    let .Some(bi) = find_backpack(st.backpacks.view_of(), st.ui.backpack_id) else { return }
+    let bp: view BackpackData = st.backpacks[bi]
+    let th: kit_vanilla.VanillaTheme = kit_vanilla.VanillaTheme.light()
+    let chan: u64 = st.net_chan
+    let pw: f32 = 176.0f32
+    let ph: f32 = 204.0f32
+    let lx: f32 = snap((vw - pw) * 0.5f32)
+    let ty: f32 = snap((vh - ph) * 0.5f32)
+    draw_backdrop(vw, vh)
+    let panel: marrow.Rect = marrow.rect(lx, ty, pw, ph)
+    marrow.Ui.r#region("if_bp_excl", panel, true)
+    kit_vanilla.container_panel_sdk(th, "if_bp_panel", "Infinity Backpack", panel)
+
+    let hov: IfStack = stack_empty()
+    let tip: str = ""
+    let i: u16 = 0u16
+    while i < 32u16 {
+        let c: u16 = i % 8u16
+        let r: u16 = i / 8u16
+        let sx: f32 = lx + 16.0f32 + c.to_f32() * 18.0f32
+        let sy: f32 = ty + 20.0f32 + r.to_f32() * 18.0f32
+        draw_slot(th, chan, SCR_BACKPACK, 0u8, i, "if_bp_${i}", bp.slots[i.to_u64()], 0u8, sx, sy, mut hov, mx, my)
+        i += 1u16
+    }
+    if kit_vanilla.mc_button_sdk(th, "if_bp_mg", if bp.magnet { "Magnet: ON" } else { "Magnet: OFF" }, true, marrow.rect(lx + 16.0f32, ty + 95.0f32, 70.0f32, 15.0f32)) {
+        send_btn(chan, SCR_BACKPACK, BTN_BP_MAGNET, 0i32)
+    }
+    let pm_s: str = if bp.pickup_mode == 1u8 { "Pick: Match" } else if bp.pickup_mode == 2u8 { "Pick: All" } else { "Pick: Off" }
+    if kit_vanilla.mc_button_sdk(th, "if_bp_pk", pm_s, true, marrow.rect(lx + 90.0f32, ty + 95.0f32, 70.0f32, 15.0f32)) {
+        send_btn(chan, SCR_BACKPACK, BTN_BP_PICKUP, 0i32)
+    }
+    draw_player_inv(th, chan, SCR_BACKPACK, pid, lx, ty + ph - 82.0f32, st.ui.item_slot, mut hov, mx, my)
+    let carried: IfStack = if find_session(st.sessions.view_of(), pid) is .Some(si) { st.sessions[si].carried } else { stack_empty() }
+    draw_carried_and_tip(carried, hov, tip, vw, vh, mx, my)
+}
+
+priv fn render_config_screen(mut st: LiveState, vw: f32, vh: f32) needs { marrow.Ui, marrow.Save } {
+    let th: kit_vanilla.VanillaTheme = kit_vanilla.VanillaTheme.light()
+    let pw: f32 = 280.0f32
+    let ph: f32 = 212.0f32
+    let lx: f32 = snap((vw - pw) * 0.5f32)
+    let ty: f32 = snap((vh - ph) * 0.5f32)
+    draw_backdrop(vw, vh)
+    let panel: marrow.Rect = marrow.rect(lx, ty, pw, ph)
+    marrow.Ui.r#region("if_cfg_excl", panel, true)
+    kit_vanilla.container_panel_sdk(th, "if_cfg_panel", "Industrial Foregoing Config", panel)
+
+    let tabs: [str; 3] = ["General", "Machines", "Client"]
+    let ti: u8 = 0u8
+    while ti < 3u8 {
+        if kit_vanilla.mc_tab_sdk(th, "if_cfg_t${ti}", tabs[ti.to_u64()], st.ui.config_tab == ti, marrow.rect(lx + 10.0f32 + ti.to_f32() * 88.0f32, ty + 20.0f32, 84.0f32, 18.0f32)) {
+            st.ui.config_tab = ti
+        }
+        ti += 1u8
+    }
+    let rx: f32 = lx + 12.0f32
+    let rw: f32 = pw - 24.0f32
+    let y0: f32 = ty + 44.0f32
+    if st.ui.config_tab == 0u8 {
+        st.cfg.free_energy = kit_vanilla.mc_toggle_sdk(th, "if_c_fe", "Free Energy (no FE cost)", st.cfg.free_energy, marrow.rect(rx, y0, rw, 18.0f32))
+        st.cfg.only_owner_can_capture = kit_vanilla.mc_toggle_sdk(th, "if_c_oo", "MIT: Only Owner Captures Tamed", st.cfg.only_owner_can_capture, marrow.rect(rx, y0 + 22.0f32, rw, 18.0f32))
+        st.cfg.ignore_enchant_max_levels = kit_vanilla.mc_toggle_sdk(th, "if_c_em", "Applicator: Ignore Max Level", st.cfg.ignore_enchant_max_levels, marrow.rect(rx, y0 + 44.0f32, rw, 18.0f32))
+        st.cfg.disable_boss_bars = kit_vanilla.mc_toggle_sdk(th, "if_c_bb", "Stasis: Hide Boss Bars", st.cfg.disable_boss_bars, marrow.rect(rx, y0 + 66.0f32, rw, 18.0f32))
+        st.cfg.nuke_enabled = kit_vanilla.mc_toggle_sdk(th, "if_c_nk", "Infinity Nuke Terrain Damage", st.cfg.nuke_enabled, marrow.rect(rx, y0 + 88.0f32, rw, 18.0f32))
+        let nr: f32 = kit_vanilla.mc_slider_sdk(th, "if_c_nr", "Nuke Max Radius: ${st.cfg.nuke_max_radius}", st.cfg.nuke_max_radius.to_f32(), 4.0f32, 64.0f32, 4.0f32, marrow.rect(rx, y0 + 110.0f32, rw, 18.0f32))
+        st.cfg.nuke_max_radius = nr.to_i32()
+    } else if st.ui.config_tab == 1u8 {
+        let pf: f32 = kit_vanilla.mc_slider_sdk(th, "if_c_pf", "Pitiful Gen: ${st.cfg.pitiful_fe_t} FE/t", st.cfg.pitiful_fe_t.to_f32(), 10.0f32, 500.0f32, 10.0f32, marrow.rect(rx, y0, rw, 18.0f32))
+        st.cfg.pitiful_fe_t = pf.to_i32()
+        let bf: f32 = kit_vanilla.mc_slider_sdk(th, "if_c_bf", "Biofuel Gen: ${st.cfg.biofuel_fe_t} FE/t", st.cfg.biofuel_fe_t.to_f32(), 40.0f32, 2000.0f32, 40.0f32, marrow.rect(rx, y0 + 22.0f32, rw, 18.0f32))
+        st.cfg.biofuel_fe_t = bf.to_i32()
+        let cm: f32 = kit_vanilla.mc_slider_sdk(th, "if_c_cm", "Laser Lens Modifier: x${st.cfg.catalyst_modifier}", st.cfg.catalyst_modifier.to_f32(), 1.0f32, 32.0f32, 1.0f32, marrow.rect(rx, y0 + 44.0f32, rw, 18.0f32))
+        st.cfg.catalyst_modifier = cm.to_i32()
+        let md: f32 = kit_vanilla.mc_slider_sdk(th, "if_c_md", "Mob Crusher Damage: ${st.cfg.mob_crusher_damage}", st.cfg.mob_crusher_damage.to_f32(), 5.0f32, 500.0f32, 5.0f32, marrow.rect(rx, y0 + 66.0f32, rw, 18.0f32))
+        st.cfg.mob_crusher_damage = md.to_i32()
+        let de: f32 = kit_vanilla.mc_slider_sdk(th, "if_c_de", "Duplicator Essence/HP: ${st.cfg.duplicator_essence_per_hp}", st.cfg.duplicator_essence_per_hp.to_f32(), 1.0f32, 100.0f32, 1.0f32, marrow.rect(rx, y0 + 88.0f32, rw, 18.0f32))
+        st.cfg.duplicator_essence_per_hp = de.to_i32()
+        let ma: f32 = kit_vanilla.mc_slider_sdk(th, "if_c_ma", "Feeder Max Animals: ${st.cfg.max_animals_in_area}", st.cfg.max_animals_in_area.to_f32(), 5.0f32, 100.0f32, 5.0f32, marrow.rect(rx, y0 + 110.0f32, rw, 18.0f32))
+        st.cfg.max_animals_in_area = ma.to_i32()
+    } else {
+        st.cfg.render_working_areas = kit_vanilla.mc_toggle_sdk(th, "if_c_wa", "Render 3D Working Areas", st.cfg.render_working_areas, marrow.rect(rx, y0, rw, 18.0f32))
+        st.cfg.render_laser_beams = kit_vanilla.mc_toggle_sdk(th, "if_c_lb", "Render 3D Laser & Reactor Beams", st.cfg.render_laser_beams, marrow.rect(rx, y0 + 22.0f32, rw, 18.0f32))
+        st.cfg.render_drill_outline = kit_vanilla.mc_toggle_sdk(th, "if_c_do", "Render Infinity Drill Outline", st.cfg.render_drill_outline, marrow.rect(rx, y0 + 44.0f32, rw, 18.0f32))
+    }
+
+    let fy: f32 = ty + ph - 26.0f32
+    if kit_vanilla.mc_button_sdk(th, "if_cfg_rst", "Reset", true, marrow.rect(lx + 12.0f32, fy, 76.0f32, 18.0f32)) {
+        st.cfg = config_default()
+        config_save(st.cfg)
+    }
+    if kit_vanilla.mc_button_sdk(th, "if_cfg_sav", "Save & Done", true, marrow.rect(lx + 100.0f32, fy, 168.0f32, 18.0f32)) {
+        config_save(st.cfg)
+        st.ui.config_open = false
+        let _ = marrow.Ui.close_local_screen()
+    }
+}
+
+/// Top-level `on_hud_2d` entry point.
+pub fn render_hud_and_gui(mut st: LiveState) needs { marrow.Ui, marrow.Input, marrow.WorldRead, marrow.Net, marrow.Save } {
+    if marrow.Ui.is_screen_suspended() { return }
+    let (vw, vh) = marrow.Ui.viewport()
+    if vw <= 0.0f32 || vh <= 0.0f32 { return }
+    let (mx, my) = marrow.Input.mouse_pos()
+
+    if st.ui.config_open {
+        render_config_screen(mut st, vw, vh)
+        return
+    }
+    if st.ui.screen_id == SCR_NONE { return }
+
+    let pids: [u32; 8] = [0u32; 8]
+    if marrow.WorldRead.player_list(mut pids) == 0u32 { return }
+    let pid: u32 = pids[0u64]
+
+    if marrow.Ui.gui_screen_open() {
+        st.ui.saw_host_open = true
+    } else if st.ui.saw_host_open || st.ui.anim_tick > st.ui.opened_tick + 20u64 {
+        let pkt: [u8; 1] = [C2S_CLOSE_SCREEN]
+        let _ = marrow.Net.send_server(st.net_chan, pkt)
+        st.ui.screen_id = SCR_NONE
+        st.ui.saw_host_open = false
+        return
+    } else {
+        return
+    }
+
+    let sid: u16 = st.ui.screen_id
+    if sid == SCR_MACHINE {
+        if find_machine(st.machines.view_of(), st.ui.pos) is .Some(idx) {
+            render_machine_screen(mut st, idx, pid, vw, vh, mx, my)
+        }
+    } else if sid == SCR_CONVEYOR || sid == SCR_TRANSPORTER {
+        if find_machine(st.machines.view_of(), st.ui.pos) is .Some(idx) {
+            render_face_attach_screen(mut st, idx, sid, pid, vw, vh, mx, my)
+        }
+    } else if sid == SCR_INFINITY_TOOL {
+        render_infinity_tool_screen(st, pid, vw, vh, mx, my)
+    } else if sid == SCR_BACKPACK {
+        render_backpack_screen(st, pid, vw, vh, mx, my)
+    }
+}

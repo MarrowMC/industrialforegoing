@@ -1,0 +1,17 @@
+{
+  "type": "industrialforegoing:dissolution_chamber",
+  "input": [
+    "#c:ingots/iron",
+    "#c:ingots/iron",
+    "#c:ingots/gold",
+    "#c:ingots/gold"
+  ],
+  "inputFluid": {
+    "amount": 1000,
+    "ingredient": "industrialforegoing:pink_slime"
+  },
+  "output": {
+    "id": "industrialforegoing:pink_slime_ingot"
+  },
+  "processingTime": 300
+}

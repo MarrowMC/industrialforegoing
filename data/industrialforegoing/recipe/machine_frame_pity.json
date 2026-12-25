@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "I": "#c:ingots/iron",
+    "R": "#c:storage_blocks/redstone",
+    "W": "#minecraft:logs"
+  },
+  "pattern": [
+    "WIW",
+    "IRI",
+    "WIW"
+  ],
+  "result": {
+    "id": "industrialforegoing:machine_frame_pity"
+  }
+}

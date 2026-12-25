@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "facing=east": {
+      "model": "industrialforegoing:block/mycelial_disenchantment",
+      "y": 90
+    },
+    "facing=north": {
+      "model": "industrialforegoing:block/mycelial_disenchantment"
+    },
+    "facing=south": {
+      "model": "industrialforegoing:block/mycelial_disenchantment",
+      "y": 180
+    },
+    "facing=west": {
+      "model": "industrialforegoing:block/mycelial_disenchantment",
+      "y": 270
+    }
+  }
+}

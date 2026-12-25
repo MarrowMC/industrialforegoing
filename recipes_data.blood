@@ -1,0 +1,847 @@
+namespace industrialforegoing
+
+// Exact recipe tables derived from upstream Industrial Foregoing 26.1.2-3.7.5 (a7cdb0e1, MIT)
+// and vanilla Minecraft 26.4.1 smelting recipes. No runtime JSON parsing on hot tick paths.
+
+/// One item or tag ingredient selector.
+@derive(Copy, Eq)
+pub struct IngSpec {
+    /// Canonical `xxh64` of the item ID or tag ID (without leading `#`), or `0` when empty.
+    pub hash: u64
+    /// `true` when `hash` identifies an item/fluid tag rather than a single ID.
+    pub is_tag: bool
+}
+
+/// Empty `IngSpec`.
+@budget(max_heap_allocs: 0)
+pub fn ing_empty() -> IngSpec { IngSpec { hash: 0u64, is_tag: false } }
+
+/// Item `IngSpec` helper.
+priv fn ii(id: str) -> IngSpec { IngSpec { hash: id_h(id), is_tag: false } }
+
+/// Tag `IngSpec` helper.
+priv fn it(tag: str) -> IngSpec { IngSpec { hash: id_h(tag), is_tag: true } }
+
+/// One Dissolution Chamber recipe (shapeless up to 8 inputs + input fluid -> item/fluid output).
+@derive(Copy, Eq)
+pub struct DissolutionRecipe {
+    /// Number of active inputs in `inputs` (`0..=8`).
+    pub in_count: u8
+    /// Up to 8 shapeless item/tag inputs.
+    pub inputs: [IngSpec; 8]
+    /// Required input fluid (item/fluid ID or tag).
+    pub in_fluid: IngSpec
+    /// Required input fluid amount in mB.
+    pub in_fluid_mb: i32
+    /// Output item hash (`0` when none).
+    pub out_item: u64
+    /// Output item count.
+    pub out_count: i32
+    /// Output fluid hash (`0` when none).
+    pub out_fluid: u64
+    /// Output fluid amount in mB.
+    pub out_fluid_mb: i32
+    /// Processing duration in ticks.
+    pub ticks: i32
+}
+
+/// One Fluid Extractor recipe.
+pub struct FluidExtractorRecipe {
+    /// Input block/item or tag selector.
+    pub input: IngSpec
+    /// True for the fallback `#minecraft:logs` recipe.
+    pub is_default: bool
+    /// Output fluid hash.
+    pub fluid_hash: u64
+    /// Output fluid mB per operation (doubled when powered).
+    pub amount_mb: i32
+    /// Chance per extraction to advance block wear (basis points, `100` = 1%).
+    pub break_bps: u32
+    /// Resulting block-state string once wear reaches stage 9.
+    pub result_state: str
+}
+
+/// One Material StoneWork Factory generator recipe.
+@derive(Copy, Eq)
+pub struct StoneworkGenRecipe {
+    /// Output item hash.
+    pub out_item: u64
+    /// Output count.
+    pub out_count: i32
+    /// Minimum water required in mB.
+    pub water_need: i32
+    /// Water consumed per craft in mB.
+    pub water_consume: i32
+    /// Minimum lava required in mB.
+    pub lava_need: i32
+    /// Lava consumed per craft in mB.
+    pub lava_consume: i32
+}
+
+/// One Crusher recipe (used by Material StoneWork Factory `CRUSH` stage).
+@derive(Copy, Eq)
+pub struct CrusherRecipe {
+    /// Input item or tag.
+    pub input: IngSpec
+    /// Output item hash (or `0` when tag-only and resolved dynamically).
+    pub out_item: u64
+    /// Optional output tag hash (e.g. `c:silicon`).
+    pub out_tag: u64
+}
+
+/// One weighted rarity band of a Laser Drill Ore recipe.
+@derive(Copy, Eq)
+pub struct LaserOreBand {
+    /// Matching laser lens item hash.
+    pub catalyst: u64
+    /// Direct vanilla output item hash (`0` for modded-only tag recipes).
+    pub out_item: u64
+    /// Optional `#c:*` output tag hash.
+    pub out_tag: u64
+    /// Output count.
+    pub out_count: i32
+    /// Minimum mining depth (inclusive).
+    pub depth_min: i32
+    /// Maximum mining depth (inclusive).
+    pub depth_max: i32
+    /// Base rarity weight.
+    pub weight: i32
+    /// Allowed dimension bitmask (`1`=overworld, `2`=nether, `4`=end).
+    pub dim_mask: u8
+}
+
+/// One Laser Drill Fluid recipe.
+@derive(Copy, Eq)
+pub struct LaserFluidRecipe {
+    /// Required laser lens item hash.
+    pub catalyst: u64
+    /// Required entity type hash directly below the base (`0` when none).
+    pub entity_type: u64
+    /// Output fluid hash.
+    pub out_fluid: u64
+    /// Output fluid amount in mB.
+    pub out_mb: i32
+    /// Minimum depth (inclusive).
+    pub depth_min: i32
+    /// Maximum depth (inclusive).
+    pub depth_max: i32
+    /// Allowed dimension bitmask (`1`=overworld, `2`=nether, `4`=end).
+    pub dim_mask: u8
+}
+
+/// One smelting recipe (vanilla 26.4.1 + `dryrubber -> plastic`).
+@derive(Copy, Eq)
+pub struct SmeltRecipe {
+    /// Input item or tag.
+    pub input: IngSpec
+    /// Output item hash.
+    pub out_item: u64
+    /// Output count.
+    pub out_count: i32
+    /// Experience in hundredths (e.g. `70` = `0.7` XP).
+    pub xp_centi: i32
+}
+
+/// Compiled recipe book cached once inside `LiveState`.
+pub struct RecipeBook {
+    /// All 48 Dissolution Chamber recipes.
+    pub dissolution: Vec<DissolutionRecipe>
+    /// All 9 Fluid Extractor recipes (specific logs before default fallback).
+    pub fluid_extractor: Vec<FluidExtractorRecipe>
+    /// All 6 Material StoneWork Factory generator recipes (index 0 = cobblestone).
+    pub stonework: Vec<StoneworkGenRecipe>
+    /// All 3 Crusher recipes.
+    pub crusher: Vec<CrusherRecipe>
+    /// All Laser Drill Ore rarity bands (from all 43 upstream recipe files).
+    pub laser_ore: Vec<LaserOreBand>
+    /// All 2 Laser Drill Fluid recipes (`ether_gas` and `lava`).
+    pub laser_fluid: Vec<LaserFluidRecipe>
+    /// Vanilla 26.4.1 + IF smelting recipes (used until `GAP-ART-06` `match_cooking` lands).
+    pub smelting: Vec<SmeltRecipe>
+}
+
+priv fn fill_dissolution_a(mut v: Vec<DissolutionRecipe>) {
+    let e: IngSpec = ing_empty()
+    // advanced_machine_frame
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [it("c:plastics"), it("industrialforegoing:machine_frame/simple"), it("c:plastics"), ii("minecraft:netherite_scrap"), ii("minecraft:netherite_scrap"), it("c:ingots/gold"), it("c:gears/diamond"), it("c:ingots/gold")], in_fluid: ii("industrialforegoing:pink_slime"), in_fluid_mb: 500i32, out_item: id_h("industrialforegoing:machine_frame_advanced"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 300i32 })
+    // black_laser_lens
+    v.push(DissolutionRecipe { in_count: 5u8, inputs: [it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:dyes/black"), e, e, e], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 250i32, out_item: id_h("industrialforegoing:black_laser_lens"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 100i32 })
+    // blue_laser_lens
+    v.push(DissolutionRecipe { in_count: 5u8, inputs: [it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:dyes/blue"), e, e, e], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 250i32, out_item: id_h("industrialforegoing:blue_laser_lens"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 100i32 })
+    // brown_laser_lens
+    v.push(DissolutionRecipe { in_count: 5u8, inputs: [it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:dyes/brown"), e, e, e], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 250i32, out_item: id_h("industrialforegoing:brown_laser_lens"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 100i32 })
+    // cyan_laser_lens
+    v.push(DissolutionRecipe { in_count: 5u8, inputs: [it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:dyes/cyan"), e, e, e], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 250i32, out_item: id_h("industrialforegoing:cyan_laser_lens"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 100i32 })
+    // efficiency_addon_tier_1
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [ii("minecraft:redstone"), ii("minecraft:redstone"), ii("minecraft:glass_pane"), ii("minecraft:glass_pane"), it("c:gears/gold"), it("c:gears/gold"), ii("minecraft:blaze_rod"), ii("minecraft:blaze_rod")], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 1000i32, out_item: id_h("industrialforegoing:efficiency_addon_tier_1"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 200i32 })
+    // efficiency_addon_tier_2
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [ii("minecraft:redstone"), ii("minecraft:redstone"), ii("minecraft:glass_pane"), ii("minecraft:glass_pane"), it("c:gears/diamond"), it("c:gears/diamond"), ii("minecraft:blaze_rod"), ii("minecraft:blaze_rod")], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 1000i32, out_item: id_h("industrialforegoing:efficiency_addon_tier_2"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 200i32 })
+    // gray_laser_lens
+    v.push(DissolutionRecipe { in_count: 5u8, inputs: [it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:dyes/gray"), e, e, e], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 250i32, out_item: id_h("industrialforegoing:gray_laser_lens"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 100i32 })
+    // green_laser_lens
+    v.push(DissolutionRecipe { in_count: 5u8, inputs: [it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:dyes/green"), e, e, e], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 250i32, out_item: id_h("industrialforegoing:green_laser_lens"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 100i32 })
+    // infinity_drill
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [ii("minecraft:diamond_block"), ii("minecraft:diamond_shovel"), ii("minecraft:diamond_block"), ii("minecraft:diamond_block"), ii("industrialforegoing:range_addon_tier_11"), it("c:gears/gold"), it("c:gears/gold"), it("c:gears/gold")], in_fluid: ii("industrialforegoing:pink_slime"), in_fluid_mb: 2000i32, out_item: id_h("industrialforegoing:infinity_drill"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 400i32 })
+    // infinity_hammer
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [ii("minecraft:diamond_block"), ii("minecraft:diamond_sword"), ii("minecraft:diamond_block"), ii("minecraft:diamond_axe"), ii("industrialforegoing:range_addon_tier_11"), it("c:gears/gold"), it("c:gears/gold"), it("c:gears/gold")], in_fluid: ii("industrialforegoing:pink_slime"), in_fluid_mb: 2000i32, out_item: id_h("industrialforegoing:infinity_hammer"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 400i32 })
+    // infinity_launcher
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [ii("minecraft:diamond_block"), ii("minecraft:bow"), ii("minecraft:diamond_block"), ii("industrialforegoing:mob_imprisonment_tool"), ii("industrialforegoing:range_addon_tier_11"), it("c:gears/gold"), it("c:gears/gold"), it("c:gears/gold")], in_fluid: ii("industrialforegoing:pink_slime"), in_fluid_mb: 2000i32, out_item: id_h("industrialforegoing:infinity_launcher"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 400i32 })
+    // infinity_nuke
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [ii("minecraft:tnt"), ii("minecraft:tnt"), ii("minecraft:tnt"), ii("minecraft:tnt"), ii("industrialforegoing:range_addon_tier_11"), ii("minecraft:diamond_block"), ii("minecraft:nether_star"), ii("minecraft:nether_star")], in_fluid: ii("industrialforegoing:ether_gas"), in_fluid_mb: 2000i32, out_item: id_h("industrialforegoing:infinity_nuke"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 400i32 })
+    // infinity_saw
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [ii("minecraft:diamond_block"), ii("minecraft:diamond_pickaxe"), ii("minecraft:diamond_axe"), ii("minecraft:diamond_axe"), ii("industrialforegoing:range_addon_tier_11"), it("c:gears/gold"), it("c:gears/gold"), it("c:gears/gold")], in_fluid: ii("industrialforegoing:pink_slime"), in_fluid_mb: 2000i32, out_item: id_h("industrialforegoing:infinity_saw"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 400i32 })
+    // infinity_trident
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [ii("minecraft:diamond_block"), ii("minecraft:trident"), ii("minecraft:diamond_block"), ii("minecraft:diamond_hoe"), ii("industrialforegoing:range_addon_tier_11"), it("c:gears/gold"), it("c:gears/gold"), it("c:gears/gold")], in_fluid: ii("industrialforegoing:pink_slime"), in_fluid_mb: 2000i32, out_item: id_h("industrialforegoing:infinity_trident"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 400i32 })
+    // light_blue_laser_lens
+    v.push(DissolutionRecipe { in_count: 5u8, inputs: [it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:dyes/light_blue"), e, e, e], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 250i32, out_item: id_h("industrialforegoing:light_blue_laser_lens"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 100i32 })
+    // light_gray_laser_lens
+    v.push(DissolutionRecipe { in_count: 5u8, inputs: [it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:dyes/light_gray"), e, e, e], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 250i32, out_item: id_h("industrialforegoing:light_gray_laser_lens"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 100i32 })
+    // lime_laser_lens
+    v.push(DissolutionRecipe { in_count: 5u8, inputs: [it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:dyes/lime"), e, e, e], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 250i32, out_item: id_h("industrialforegoing:lime_laser_lens"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 100i32 })
+    // magenta_laser_lens
+    v.push(DissolutionRecipe { in_count: 5u8, inputs: [it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:dyes/magenta"), e, e, e], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 250i32, out_item: id_h("industrialforegoing:magenta_laser_lens"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 100i32 })
+    // mechanical_dirt
+    v.push(DissolutionRecipe { in_count: 5u8, inputs: [ii("minecraft:dirt"), ii("minecraft:dirt"), ii("minecraft:rotten_flesh"), ii("minecraft:rotten_flesh"), it("industrialforegoing:machine_frame/pity"), e, e, e], in_fluid: ii("industrialforegoing:meat"), in_fluid_mb: 1000i32, out_item: id_h("industrialforegoing:mechanical_dirt"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 100i32 })
+    // mycelial_reactor
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [it("c:plastics"), it("industrialforegoing:machine_frame/supreme"), it("c:plastics"), ii("minecraft:netherite_ingot"), ii("minecraft:netherite_ingot"), it("c:gears/diamond"), ii("minecraft:nether_star"), it("c:gears/diamond")], in_fluid: ii("industrialforegoing:ether_gas"), in_fluid_mb: 500i32, out_item: id_h("industrialforegoing:mycelial_reactor"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 600i32 })
+    // orange_laser_lens
+    v.push(DissolutionRecipe { in_count: 5u8, inputs: [it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:dyes/orange"), e, e, e], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 250i32, out_item: id_h("industrialforegoing:orange_laser_lens"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 100i32 })
+    // pink_laser_lens
+    v.push(DissolutionRecipe { in_count: 5u8, inputs: [it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:dyes/pink"), e, e, e], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 250i32, out_item: id_h("industrialforegoing:pink_laser_lens"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 100i32 })
+    // pink_slime_ball
+    v.push(DissolutionRecipe { in_count: 1u8, inputs: [ii("minecraft:glass_pane"), e, e, e, e, e, e, e], in_fluid: ii("industrialforegoing:pink_slime"), in_fluid_mb: 300i32, out_item: id_h("industrialforegoing:pink_slime"), out_count: 1i32, out_fluid: id_h("minecraft:water"), out_fluid_mb: 150i32, ticks: 200i32 })
+}
+
+priv fn fill_dissolution_b(mut v: Vec<DissolutionRecipe>) {
+    let e: IngSpec = ing_empty()
+    // pink_slime_ingot
+    v.push(DissolutionRecipe { in_count: 4u8, inputs: [it("c:ingots/iron"), it("c:ingots/iron"), it("c:ingots/gold"), it("c:ingots/gold"), e, e, e, e], in_fluid: ii("industrialforegoing:pink_slime"), in_fluid_mb: 1000i32, out_item: id_h("industrialforegoing:pink_slime_ingot"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 300i32 })
+    // processing_addon_tier_1
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [ii("minecraft:redstone"), ii("minecraft:redstone"), ii("minecraft:glass_pane"), ii("minecraft:glass_pane"), it("c:gears/gold"), it("c:gears/gold"), ii("minecraft:furnace"), ii("minecraft:crafting_table")], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 1000i32, out_item: id_h("industrialforegoing:processing_addon_tier_1"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 200i32 })
+    // processing_addon_tier_2
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [ii("minecraft:redstone"), ii("minecraft:redstone"), ii("minecraft:glass_pane"), ii("minecraft:glass_pane"), it("c:gears/diamond"), it("c:gears/diamond"), ii("minecraft:furnace"), ii("minecraft:crafting_table")], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 1000i32, out_item: id_h("industrialforegoing:processing_addon_tier_2"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 200i32 })
+    // purple_laser_lens
+    v.push(DissolutionRecipe { in_count: 5u8, inputs: [it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:dyes/purple"), e, e, e], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 250i32, out_item: id_h("industrialforegoing:purple_laser_lens"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 100i32 })
+    // range_addon_tier_0
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [ii("minecraft:redstone"), ii("minecraft:redstone"), ii("minecraft:glass_pane"), ii("minecraft:glass_pane"), ii("minecraft:cobblestone"), ii("minecraft:cobblestone"), ii("minecraft:cobblestone"), ii("minecraft:cobblestone")], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 1000i32, out_item: id_h("industrialforegoing:range_addon_tier_0"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 200i32 })
+    // range_addon_tier_1
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [ii("minecraft:redstone"), ii("minecraft:redstone"), ii("minecraft:glass_pane"), ii("minecraft:glass_pane"), ii("minecraft:lapis_lazuli"), ii("minecraft:lapis_lazuli"), ii("minecraft:lapis_lazuli"), ii("minecraft:lapis_lazuli")], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 1000i32, out_item: id_h("industrialforegoing:range_addon_tier_1"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 200i32 })
+    // range_addon_tier_10
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [ii("minecraft:redstone"), ii("minecraft:redstone"), ii("minecraft:glass_pane"), ii("minecraft:glass_pane"), ii("minecraft:popped_chorus_fruit"), ii("minecraft:popped_chorus_fruit"), ii("minecraft:popped_chorus_fruit"), ii("minecraft:popped_chorus_fruit")], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 1000i32, out_item: id_h("industrialforegoing:range_addon_tier_10"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 200i32 })
+    // range_addon_tier_11
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [ii("minecraft:redstone"), ii("minecraft:redstone"), ii("minecraft:glass_pane"), ii("minecraft:glass_pane"), ii("minecraft:emerald"), ii("minecraft:emerald"), ii("minecraft:emerald"), ii("minecraft:emerald")], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 1000i32, out_item: id_h("industrialforegoing:range_addon_tier_11"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 200i32 })
+    // range_addon_tier_2
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [ii("minecraft:redstone"), ii("minecraft:redstone"), ii("minecraft:glass_pane"), ii("minecraft:glass_pane"), ii("minecraft:bone_meal"), ii("minecraft:bone_meal"), ii("minecraft:bone_meal"), ii("minecraft:bone_meal")], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 1000i32, out_item: id_h("industrialforegoing:range_addon_tier_2"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 200i32 })
+    // range_addon_tier_3
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [ii("minecraft:redstone"), ii("minecraft:redstone"), ii("minecraft:glass_pane"), ii("minecraft:glass_pane"), ii("minecraft:iron_nugget"), ii("minecraft:iron_nugget"), ii("minecraft:iron_nugget"), ii("minecraft:iron_nugget")], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 1000i32, out_item: id_h("industrialforegoing:range_addon_tier_3"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 200i32 })
+    // range_addon_tier_4
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [ii("minecraft:redstone"), ii("minecraft:redstone"), ii("minecraft:glass_pane"), ii("minecraft:glass_pane"), ii("minecraft:copper_ingot"), ii("minecraft:copper_ingot"), ii("minecraft:copper_ingot"), ii("minecraft:copper_ingot")], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 1000i32, out_item: id_h("industrialforegoing:range_addon_tier_4"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 200i32 })
+    // range_addon_tier_5
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [ii("minecraft:redstone"), ii("minecraft:redstone"), ii("minecraft:glass_pane"), ii("minecraft:glass_pane"), ii("minecraft:gold_nugget"), ii("minecraft:gold_nugget"), ii("minecraft:gold_nugget"), ii("minecraft:gold_nugget")], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 1000i32, out_item: id_h("industrialforegoing:range_addon_tier_5"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 200i32 })
+    // range_addon_tier_6
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [ii("minecraft:redstone"), ii("minecraft:redstone"), ii("minecraft:glass_pane"), ii("minecraft:glass_pane"), ii("minecraft:iron_ingot"), ii("minecraft:iron_ingot"), ii("minecraft:iron_ingot"), ii("minecraft:iron_ingot")], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 1000i32, out_item: id_h("industrialforegoing:range_addon_tier_6"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 200i32 })
+    // range_addon_tier_7
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [ii("minecraft:redstone"), ii("minecraft:redstone"), ii("minecraft:glass_pane"), ii("minecraft:glass_pane"), ii("minecraft:gold_ingot"), ii("minecraft:gold_ingot"), ii("minecraft:gold_ingot"), ii("minecraft:gold_ingot")], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 1000i32, out_item: id_h("industrialforegoing:range_addon_tier_7"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 200i32 })
+    // range_addon_tier_8
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [ii("minecraft:redstone"), ii("minecraft:redstone"), ii("minecraft:glass_pane"), ii("minecraft:glass_pane"), ii("minecraft:quartz"), ii("minecraft:quartz"), ii("minecraft:quartz"), ii("minecraft:quartz")], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 1000i32, out_item: id_h("industrialforegoing:range_addon_tier_8"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 200i32 })
+    // range_addon_tier_9
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [ii("minecraft:redstone"), ii("minecraft:redstone"), ii("minecraft:glass_pane"), ii("minecraft:glass_pane"), ii("minecraft:diamond"), ii("minecraft:diamond"), ii("minecraft:diamond"), ii("minecraft:diamond")], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 1000i32, out_item: id_h("industrialforegoing:range_addon_tier_9"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 200i32 })
+    // red_laser_lens
+    v.push(DissolutionRecipe { in_count: 5u8, inputs: [it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:dyes/red"), e, e, e], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 250i32, out_item: id_h("industrialforegoing:red_laser_lens"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 100i32 })
+    // simple_machine_frame
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [it("c:plastics"), it("industrialforegoing:machine_frame/pity"), it("c:plastics"), ii("minecraft:nether_brick"), ii("minecraft:nether_brick"), it("c:ingots/iron"), it("c:gears/gold"), it("c:ingots/iron")], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 250i32, out_item: id_h("industrialforegoing:machine_frame_simple"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 300i32 })
+    // speed_addon_tier_1
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [ii("minecraft:redstone"), ii("minecraft:redstone"), ii("minecraft:glass_pane"), ii("minecraft:glass_pane"), it("c:gears/gold"), it("c:gears/gold"), ii("minecraft:sugar"), ii("minecraft:sugar")], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 1000i32, out_item: id_h("industrialforegoing:speed_addon_tier_1"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 200i32 })
+    // speed_addon_tier_2
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [ii("minecraft:redstone"), ii("minecraft:redstone"), ii("minecraft:glass_pane"), ii("minecraft:glass_pane"), it("c:gears/diamond"), it("c:gears/diamond"), ii("minecraft:sugar"), ii("minecraft:sugar")], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 1000i32, out_item: id_h("industrialforegoing:speed_addon_tier_2"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 200i32 })
+    // supreme_machine_frame
+    v.push(DissolutionRecipe { in_count: 8u8, inputs: [it("c:plastics"), it("industrialforegoing:machine_frame/advanced"), it("c:plastics"), ii("minecraft:netherite_ingot"), ii("minecraft:netherite_ingot"), it("c:gems/diamond"), it("c:gears/diamond"), it("c:gems/diamond")], in_fluid: ii("industrialforegoing:ether_gas"), in_fluid_mb: 135i32, out_item: id_h("industrialforegoing:machine_frame_supreme"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 300i32 })
+    // white_laser_lens
+    v.push(DissolutionRecipe { in_count: 5u8, inputs: [it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:dyes/white"), e, e, e], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 250i32, out_item: id_h("industrialforegoing:white_laser_lens"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 100i32 })
+    // xp_bottles
+    v.push(DissolutionRecipe { in_count: 0u8, inputs: [e, e, e, e, e, e, e, e], in_fluid: it("c:experience"), in_fluid_mb: 250i32, out_item: id_h("minecraft:experience_bottle"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 5i32 })
+    // yellow_laser_lens
+    v.push(DissolutionRecipe { in_count: 5u8, inputs: [it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:glass_panes"), it("c:dyes/yellow"), e, e, e], in_fluid: ii("industrialforegoing:latex"), in_fluid_mb: 250i32, out_item: id_h("industrialforegoing:yellow_laser_lens"), out_count: 1i32, out_fluid: 0u64, out_fluid_mb: 0i32, ticks: 100i32 })
+}
+
+priv fn fill_laser_ore(mut v: Vec<LaserOreBand>) {
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:brown_laser_lens"), out_item: id_h("minecraft:ancient_debris"), out_tag: 0u64, out_count: 1i32, depth_min: 1i32, depth_max: 20i32, weight: 1i32, dim_mask: 2u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:black_laser_lens"), out_item: id_h("minecraft:coal_ore"), out_tag: 0u64, out_count: 1i32, depth_min: 5i32, depth_max: 132i32, weight: 10i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:black_laser_lens"), out_item: id_h("minecraft:coal_ore"), out_tag: 0u64, out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 4i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:light_blue_laser_lens"), out_item: id_h("minecraft:diamond_ore"), out_tag: 0u64, out_count: 1i32, depth_min: 5i32, depth_max: 16i32, weight: 4i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:light_blue_laser_lens"), out_item: id_h("minecraft:diamond_ore"), out_tag: 0u64, out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:lime_laser_lens"), out_item: id_h("minecraft:emerald_ore"), out_tag: 0u64, out_count: 1i32, depth_min: 5i32, depth_max: 29i32, weight: 8i32, dim_mask: 7u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:lime_laser_lens"), out_item: id_h("minecraft:emerald_ore"), out_tag: 0u64, out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 7u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:yellow_laser_lens"), out_item: id_h("minecraft:glowstone"), out_tag: 0u64, out_count: 1i32, depth_min: 7i32, depth_max: 117i32, weight: 8i32, dim_mask: 2u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:yellow_laser_lens"), out_item: id_h("minecraft:glowstone"), out_tag: 0u64, out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:blue_laser_lens"), out_item: id_h("minecraft:lapis_ore"), out_tag: 0u64, out_count: 1i32, depth_min: 13i32, depth_max: 34i32, weight: 14i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:blue_laser_lens"), out_item: id_h("minecraft:lapis_ore"), out_tag: 0u64, out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 2i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:white_laser_lens"), out_item: id_h("minecraft:nether_quartz_ore"), out_tag: 0u64, out_count: 1i32, depth_min: 7i32, depth_max: 117i32, weight: 12i32, dim_mask: 2u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:white_laser_lens"), out_item: id_h("minecraft:nether_quartz_ore"), out_tag: 0u64, out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:magenta_laser_lens"), out_item: 0u64, out_tag: id_h("c:ores/arcane"), out_count: 1i32, depth_min: 45i32, depth_max: 60i32, weight: 3i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:magenta_laser_lens"), out_item: 0u64, out_tag: id_h("c:ores/arcane"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:black_laser_lens"), out_item: 0u64, out_tag: id_h("c:ores/bitumen"), out_count: 1i32, depth_min: 50i32, depth_max: 60i32, weight: 2i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:black_laser_lens"), out_item: 0u64, out_tag: id_h("c:ores/bitumen"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:red_laser_lens"), out_item: 0u64, out_tag: id_h("c:ores/cinnabar"), out_count: 1i32, depth_min: 30i32, depth_max: 70i32, weight: 2i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:red_laser_lens"), out_item: 0u64, out_tag: id_h("c:ores/cinnabar"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:purple_laser_lens"), out_item: 0u64, out_tag: id_h("c:ores/draconium"), out_count: 1i32, depth_min: 60i32, depth_max: 95i32, weight: 10i32, dim_mask: 4u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:light_gray_laser_lens"), out_item: 0u64, out_tag: id_h("c:ores/fluorite"), out_count: 1i32, depth_min: 15i32, depth_max: 30i32, weight: 6i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:light_gray_laser_lens"), out_item: 0u64, out_tag: id_h("c:ores/fluorite"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:yellow_laser_lens"), out_item: 0u64, out_tag: id_h("c:ores/niter"), out_count: 1i32, depth_min: 5i32, depth_max: 20i32, weight: 2i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:yellow_laser_lens"), out_item: 0u64, out_tag: id_h("c:ores/niter"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:green_laser_lens"), out_item: 0u64, out_tag: id_h("c:ores/peridot"), out_count: 1i32, depth_min: 30i32, depth_max: 70i32, weight: 6i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:green_laser_lens"), out_item: 0u64, out_tag: id_h("c:ores/peridot"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:red_laser_lens"), out_item: 0u64, out_tag: id_h("c:ores/ruby"), out_count: 1i32, depth_min: 30i32, depth_max: 70i32, weight: 6i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:red_laser_lens"), out_item: 0u64, out_tag: id_h("c:ores/ruby"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:blue_laser_lens"), out_item: 0u64, out_tag: id_h("c:ores/sapphire"), out_count: 1i32, depth_min: 30i32, depth_max: 70i32, weight: 6i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:blue_laser_lens"), out_item: 0u64, out_tag: id_h("c:ores/sapphire"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:blue_laser_lens"), out_item: 0u64, out_tag: id_h("c:ores/sodalite"), out_count: 1i32, depth_min: 30i32, depth_max: 70i32, weight: 6i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:blue_laser_lens"), out_item: 0u64, out_tag: id_h("c:ores/sodalite"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:yellow_laser_lens"), out_item: 0u64, out_tag: id_h("c:ores/sulfur"), out_count: 1i32, depth_min: 5i32, depth_max: 10i32, weight: 6i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:yellow_laser_lens"), out_item: 0u64, out_tag: id_h("c:ores/sulfur"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:yellow_laser_lens"), out_item: 0u64, out_tag: id_h("c:ores/yellorite"), out_count: 1i32, depth_min: 16i32, depth_max: 68i32, weight: 3i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:yellow_laser_lens"), out_item: 0u64, out_tag: id_h("c:ores/yellorite"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:brown_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/aluminum"), out_count: 1i32, depth_min: 68i32, depth_max: 84i32, weight: 5i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:brown_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/aluminum"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:yellow_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/ardite"), out_count: 1i32, depth_min: 89i32, depth_max: 116i32, weight: 8i32, dim_mask: 2u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:brown_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/bauxite"), out_count: 1i32, depth_min: 50i32, depth_max: 100i32, weight: 6i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:brown_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/bauxite"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:red_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/cinnabar"), out_count: 1i32, depth_min: 30i32, depth_max: 70i32, weight: 2i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:red_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/cinnabar"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:blue_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/cobalt"), out_count: 1i32, depth_min: 34i32, depth_max: 96i32, weight: 8i32, dim_mask: 2u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:orange_laser_lens"), out_item: id_h("minecraft:raw_copper"), out_tag: id_h("c:raw_materials/copper"), out_count: 1i32, depth_min: 35i32, depth_max: 65i32, weight: 10i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:orange_laser_lens"), out_item: id_h("minecraft:raw_copper"), out_tag: id_h("c:raw_materials/copper"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 2i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:purple_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/galena"), out_count: 1i32, depth_min: 15i32, depth_max: 30i32, weight: 6i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:purple_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/galena"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:yellow_laser_lens"), out_item: id_h("minecraft:raw_gold"), out_tag: id_h("c:raw_materials/gold"), out_count: 1i32, depth_min: 32i32, depth_max: 80i32, weight: 16i32, dim_mask: 7u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:yellow_laser_lens"), out_item: id_h("minecraft:raw_gold"), out_tag: id_h("c:raw_materials/gold"), out_count: 1i32, depth_min: 5i32, depth_max: 32i32, weight: 6i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:yellow_laser_lens"), out_item: id_h("minecraft:raw_gold"), out_tag: id_h("c:raw_materials/gold"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:white_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/iridium"), out_count: 1i32, depth_min: 5i32, depth_max: 68i32, weight: 8i32, dim_mask: 4u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:white_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/iridium"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:brown_laser_lens"), out_item: id_h("minecraft:raw_iron"), out_tag: id_h("c:raw_materials/iron"), out_count: 1i32, depth_min: 5i32, depth_max: 68i32, weight: 20i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:brown_laser_lens"), out_item: id_h("minecraft:raw_iron"), out_tag: id_h("c:raw_materials/iron"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 3i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:purple_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/lead"), out_count: 1i32, depth_min: 10i32, depth_max: 40i32, weight: 6i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:purple_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/lead"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:brown_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/nickel"), out_count: 1i32, depth_min: 5i32, depth_max: 68i32, weight: 4i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:brown_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/nickel"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:light_gray_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/osmium"), out_count: 1i32, depth_min: 5i32, depth_max: 36i32, weight: 8i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:light_gray_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/osmium"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:light_blue_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/platinum"), out_count: 1i32, depth_min: 5i32, depth_max: 16i32, weight: 3i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:light_blue_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/platinum"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:brown_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/pyrite"), out_count: 1i32, depth_min: 30i32, depth_max: 70i32, weight: 3i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:brown_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/pyrite"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:white_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/sheldonite"), out_count: 1i32, depth_min: 30i32, depth_max: 70i32, weight: 6i32, dim_mask: 4u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:gray_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/silver"), out_count: 1i32, depth_min: 10i32, depth_max: 40i32, weight: 5i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:gray_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/silver"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:red_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/tetrahedrite"), out_count: 1i32, depth_min: 60i32, depth_max: 90i32, weight: 4i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:red_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/tetrahedrite"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:light_gray_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/tin"), out_count: 1i32, depth_min: 64i32, depth_max: 96i32, weight: 8i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:light_gray_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/tin"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 2i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:black_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/tungsten"), out_count: 1i32, depth_min: 20i32, depth_max: 70i32, weight: 4i32, dim_mask: 4u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:lime_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/uranium"), out_count: 1i32, depth_min: 5i32, depth_max: 29i32, weight: 5i32, dim_mask: 2u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:lime_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/uranium"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:yellow_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/yellorite"), out_count: 1i32, depth_min: 15i32, depth_max: 50i32, weight: 3i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:yellow_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/yellorite"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:yellow_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/yellorium"), out_count: 1i32, depth_min: 16i32, depth_max: 68i32, weight: 3i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:yellow_laser_lens"), out_item: 0u64, out_tag: id_h("c:raw_materials/yellorium"), out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 1i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:red_laser_lens"), out_item: id_h("minecraft:redstone_ore"), out_tag: 0u64, out_count: 1i32, depth_min: 5i32, depth_max: 16i32, weight: 28i32, dim_mask: 3u8 })
+    v.push(LaserOreBand { catalyst: id_h("industrialforegoing:red_laser_lens"), out_item: id_h("minecraft:redstone_ore"), out_tag: 0u64, out_count: 1i32, depth_min: 0i32, depth_max: 255i32, weight: 4i32, dim_mask: 3u8 })
+}
+
+priv fn fill_smelting_a(mut v: Vec<SmeltRecipe>) {
+    v.push(SmeltRecipe { input: ii("industrialforegoing:dryrubber"), out_item: id_h("industrialforegoing:plastic"), out_count: 1i32, xp_centi: 30i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:potato"), out_item: id_h("minecraft:baked_potato"), out_count: 1i32, xp_centi: 35i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:black_terracotta"), out_item: id_h("minecraft:black_glazed_terracotta"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:blue_terracotta"), out_item: id_h("minecraft:blue_glazed_terracotta"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:clay_ball"), out_item: id_h("minecraft:brick"), out_count: 1i32, xp_centi: 30i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:brown_terracotta"), out_item: id_h("minecraft:brown_glazed_terracotta"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: it("minecraft:logs_that_burn"), out_item: id_h("minecraft:charcoal"), out_count: 1i32, xp_centi: 15i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:coal_ore"), out_item: id_h("minecraft:coal"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:deepslate_coal_ore"), out_item: id_h("minecraft:coal"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:beef"), out_item: id_h("minecraft:cooked_beef"), out_count: 1i32, xp_centi: 35i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:chicken"), out_item: id_h("minecraft:cooked_chicken"), out_count: 1i32, xp_centi: 35i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:cod"), out_item: id_h("minecraft:cooked_cod"), out_count: 1i32, xp_centi: 35i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:mutton"), out_item: id_h("minecraft:cooked_mutton"), out_count: 1i32, xp_centi: 35i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:porkchop"), out_item: id_h("minecraft:cooked_porkchop"), out_count: 1i32, xp_centi: 35i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:rabbit"), out_item: id_h("minecraft:cooked_rabbit"), out_count: 1i32, xp_centi: 35i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:salmon"), out_item: id_h("minecraft:cooked_salmon"), out_count: 1i32, xp_centi: 35i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:copper_ore"), out_item: id_h("minecraft:copper_ingot"), out_count: 1i32, xp_centi: 70i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:deepslate_copper_ore"), out_item: id_h("minecraft:copper_ingot"), out_count: 1i32, xp_centi: 70i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:raw_copper"), out_item: id_h("minecraft:copper_ingot"), out_count: 1i32, xp_centi: 70i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:copper_pickaxe"), out_item: id_h("minecraft:copper_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:copper_shovel"), out_item: id_h("minecraft:copper_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:copper_axe"), out_item: id_h("minecraft:copper_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:copper_hoe"), out_item: id_h("minecraft:copper_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:copper_sword"), out_item: id_h("minecraft:copper_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:copper_spear"), out_item: id_h("minecraft:copper_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:copper_helmet"), out_item: id_h("minecraft:copper_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:copper_chestplate"), out_item: id_h("minecraft:copper_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:copper_leggings"), out_item: id_h("minecraft:copper_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:copper_boots"), out_item: id_h("minecraft:copper_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:copper_horse_armor"), out_item: id_h("minecraft:copper_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:copper_nautilus_armor"), out_item: id_h("minecraft:copper_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:deepslate_bricks"), out_item: id_h("minecraft:cracked_deepslate_bricks"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:deepslate_tiles"), out_item: id_h("minecraft:cracked_deepslate_tiles"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:nether_bricks"), out_item: id_h("minecraft:cracked_nether_bricks"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:polished_blackstone_bricks"), out_item: id_h("minecraft:cracked_polished_blackstone_bricks"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:stone_bricks"), out_item: id_h("minecraft:cracked_stone_bricks"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:cyan_terracotta"), out_item: id_h("minecraft:cyan_glazed_terracotta"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:cobbled_deepslate"), out_item: id_h("minecraft:deepslate"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:deepslate_diamond_ore"), out_item: id_h("minecraft:diamond"), out_count: 1i32, xp_centi: 100i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:diamond_ore"), out_item: id_h("minecraft:diamond"), out_count: 1i32, xp_centi: 100i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:kelp"), out_item: id_h("minecraft:dried_kelp"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:deepslate_emerald_ore"), out_item: id_h("minecraft:emerald"), out_count: 1i32, xp_centi: 100i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:emerald_ore"), out_item: id_h("minecraft:emerald"), out_count: 1i32, xp_centi: 100i32 })
+    v.push(SmeltRecipe { input: it("minecraft:smelts_to_glass"), out_item: id_h("minecraft:glass"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:deepslate_gold_ore"), out_item: id_h("minecraft:gold_ingot"), out_count: 1i32, xp_centi: 100i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:gold_ore"), out_item: id_h("minecraft:gold_ingot"), out_count: 1i32, xp_centi: 100i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:nether_gold_ore"), out_item: id_h("minecraft:gold_ingot"), out_count: 1i32, xp_centi: 100i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:raw_gold"), out_item: id_h("minecraft:gold_ingot"), out_count: 1i32, xp_centi: 100i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:golden_pickaxe"), out_item: id_h("minecraft:gold_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:golden_shovel"), out_item: id_h("minecraft:gold_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:golden_axe"), out_item: id_h("minecraft:gold_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:golden_hoe"), out_item: id_h("minecraft:gold_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:golden_sword"), out_item: id_h("minecraft:gold_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:golden_spear"), out_item: id_h("minecraft:gold_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:golden_helmet"), out_item: id_h("minecraft:gold_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:golden_chestplate"), out_item: id_h("minecraft:gold_nugget"), out_count: 1i32, xp_centi: 10i32 })
+}
+
+priv fn fill_smelting_b(mut v: Vec<SmeltRecipe>) {
+    v.push(SmeltRecipe { input: ii("minecraft:golden_leggings"), out_item: id_h("minecraft:gold_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:golden_boots"), out_item: id_h("minecraft:gold_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:golden_horse_armor"), out_item: id_h("minecraft:gold_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:golden_nautilus_armor"), out_item: id_h("minecraft:gold_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:gray_terracotta"), out_item: id_h("minecraft:gray_glazed_terracotta"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:cactus"), out_item: id_h("minecraft:green_dye"), out_count: 1i32, xp_centi: 100i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:green_terracotta"), out_item: id_h("minecraft:green_glazed_terracotta"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:deepslate_iron_ore"), out_item: id_h("minecraft:iron_ingot"), out_count: 1i32, xp_centi: 70i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:iron_ore"), out_item: id_h("minecraft:iron_ingot"), out_count: 1i32, xp_centi: 70i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:raw_iron"), out_item: id_h("minecraft:iron_ingot"), out_count: 1i32, xp_centi: 70i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:iron_pickaxe"), out_item: id_h("minecraft:iron_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:iron_shovel"), out_item: id_h("minecraft:iron_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:iron_axe"), out_item: id_h("minecraft:iron_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:iron_hoe"), out_item: id_h("minecraft:iron_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:iron_sword"), out_item: id_h("minecraft:iron_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:iron_spear"), out_item: id_h("minecraft:iron_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:iron_helmet"), out_item: id_h("minecraft:iron_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:iron_chestplate"), out_item: id_h("minecraft:iron_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:iron_leggings"), out_item: id_h("minecraft:iron_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:iron_boots"), out_item: id_h("minecraft:iron_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:iron_horse_armor"), out_item: id_h("minecraft:iron_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:chainmail_helmet"), out_item: id_h("minecraft:iron_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:chainmail_chestplate"), out_item: id_h("minecraft:iron_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:chainmail_leggings"), out_item: id_h("minecraft:iron_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:chainmail_boots"), out_item: id_h("minecraft:iron_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:iron_nautilus_armor"), out_item: id_h("minecraft:iron_nugget"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:deepslate_lapis_ore"), out_item: id_h("minecraft:lapis_lazuli"), out_count: 1i32, xp_centi: 20i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:lapis_ore"), out_item: id_h("minecraft:lapis_lazuli"), out_count: 1i32, xp_centi: 20i32 })
+    v.push(SmeltRecipe { input: it("minecraft:leaves"), out_item: id_h("minecraft:leaf_litter"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:light_blue_terracotta"), out_item: id_h("minecraft:light_blue_glazed_terracotta"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:light_gray_terracotta"), out_item: id_h("minecraft:light_gray_glazed_terracotta"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:sea_pickle"), out_item: id_h("minecraft:lime_dye"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:lime_terracotta"), out_item: id_h("minecraft:lime_glazed_terracotta"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:magenta_terracotta"), out_item: id_h("minecraft:magenta_glazed_terracotta"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:netherrack"), out_item: id_h("minecraft:nether_brick"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:ancient_debris"), out_item: id_h("minecraft:netherite_scrap"), out_count: 1i32, xp_centi: 200i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:orange_terracotta"), out_item: id_h("minecraft:orange_glazed_terracotta"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:pink_terracotta"), out_item: id_h("minecraft:pink_glazed_terracotta"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:chorus_fruit"), out_item: id_h("minecraft:popped_chorus_fruit"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:purple_terracotta"), out_item: id_h("minecraft:purple_glazed_terracotta"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:nether_quartz_ore"), out_item: id_h("minecraft:quartz"), out_count: 1i32, xp_centi: 20i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:red_terracotta"), out_item: id_h("minecraft:red_glazed_terracotta"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:deepslate_redstone_ore"), out_item: id_h("minecraft:redstone"), out_count: 1i32, xp_centi: 70i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:redstone_ore"), out_item: id_h("minecraft:redstone"), out_count: 1i32, xp_centi: 70i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:resin_clump"), out_item: id_h("minecraft:resin_brick"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:basalt"), out_item: id_h("minecraft:smooth_basalt"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:quartz_block"), out_item: id_h("minecraft:smooth_quartz"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:red_sandstone"), out_item: id_h("minecraft:smooth_red_sandstone"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:sandstone"), out_item: id_h("minecraft:smooth_sandstone"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:stone"), out_item: id_h("minecraft:smooth_stone"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:wet_sponge"), out_item: id_h("minecraft:sponge"), out_count: 1i32, xp_centi: 15i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:cobblestone"), out_item: id_h("minecraft:stone"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:clay"), out_item: id_h("minecraft:terracotta"), out_count: 1i32, xp_centi: 35i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:white_terracotta"), out_item: id_h("minecraft:white_glazed_terracotta"), out_count: 1i32, xp_centi: 10i32 })
+    v.push(SmeltRecipe { input: ii("minecraft:yellow_terracotta"), out_item: id_h("minecraft:yellow_glazed_terracotta"), out_count: 1i32, xp_centi: 10i32 })
+}
+
+/// Builds the complete Industrial Foregoing `RecipeBook`.
+pub fn build_recipe_book() -> RecipeBook {
+    let dissolution: Vec<DissolutionRecipe> = Vec.with_capacity<DissolutionRecipe>(48u64)
+    fill_dissolution_a(mut dissolution)
+    fill_dissolution_b(mut dissolution)
+
+    let fluid_extractor: Vec<FluidExtractorRecipe> = Vec.with_capacity<FluidExtractorRecipe>(9u64)
+    fluid_extractor.push(FluidExtractorRecipe { input: ii("minecraft:acacia_log"), is_default: false, fluid_hash: id_h("industrialforegoing:latex"), amount_mb: 4i32, break_bps: 100u32, result_state: "minecraft:stripped_acacia_log[axis=y]" })
+    fluid_extractor.push(FluidExtractorRecipe { input: ii("minecraft:birch_log"), is_default: false, fluid_hash: id_h("industrialforegoing:latex"), amount_mb: 2i32, break_bps: 100u32, result_state: "minecraft:stripped_birch_log[axis=y]" })
+    fluid_extractor.push(FluidExtractorRecipe { input: ii("minecraft:cherry_log"), is_default: false, fluid_hash: id_h("industrialforegoing:latex"), amount_mb: 3i32, break_bps: 100u32, result_state: "minecraft:stripped_cherry_log[axis=y]" })
+    fluid_extractor.push(FluidExtractorRecipe { input: ii("minecraft:dark_oak_log"), is_default: false, fluid_hash: id_h("industrialforegoing:latex"), amount_mb: 3i32, break_bps: 100u32, result_state: "minecraft:stripped_dark_oak_log[axis=y]" })
+    fluid_extractor.push(FluidExtractorRecipe { input: ii("minecraft:jungle_log"), is_default: false, fluid_hash: id_h("industrialforegoing:latex"), amount_mb: 2i32, break_bps: 100u32, result_state: "minecraft:stripped_jungle_log[axis=y]" })
+    fluid_extractor.push(FluidExtractorRecipe { input: ii("minecraft:mangrove_log"), is_default: false, fluid_hash: id_h("industrialforegoing:latex"), amount_mb: 4i32, break_bps: 100u32, result_state: "minecraft:stripped_mangrove_log[axis=y]" })
+    fluid_extractor.push(FluidExtractorRecipe { input: ii("minecraft:oak_log"), is_default: false, fluid_hash: id_h("industrialforegoing:latex"), amount_mb: 2i32, break_bps: 100u32, result_state: "minecraft:stripped_oak_log[axis=y]" })
+    fluid_extractor.push(FluidExtractorRecipe { input: ii("minecraft:spruce_log"), is_default: false, fluid_hash: id_h("industrialforegoing:latex"), amount_mb: 2i32, break_bps: 100u32, result_state: "minecraft:stripped_spruce_log[axis=y]" })
+    fluid_extractor.push(FluidExtractorRecipe { input: it("minecraft:logs"), is_default: true, fluid_hash: id_h("industrialforegoing:latex"), amount_mb: 1i32, break_bps: 100u32, result_state: "minecraft:air" })
+
+    let stonework: Vec<StoneworkGenRecipe> = Vec.with_capacity<StoneworkGenRecipe>(6u64)
+    stonework.push(StoneworkGenRecipe { out_item: id_h("minecraft:cobblestone"), out_count: 1i32, water_need: 1000i32, water_consume: 0i32, lava_need: 1000i32, lava_consume: 0i32 })
+    stonework.push(StoneworkGenRecipe { out_item: id_h("minecraft:andesite"), out_count: 1i32, water_need: 300i32, water_consume: 300i32, lava_need: 300i32, lava_consume: 300i32 })
+    stonework.push(StoneworkGenRecipe { out_item: id_h("minecraft:diorite"), out_count: 1i32, water_need: 200i32, water_consume: 200i32, lava_need: 250i32, lava_consume: 250i32 })
+    stonework.push(StoneworkGenRecipe { out_item: id_h("minecraft:granite"), out_count: 1i32, water_need: 200i32, water_consume: 200i32, lava_need: 200i32, lava_consume: 200i32 })
+    stonework.push(StoneworkGenRecipe { out_item: id_h("minecraft:netherrack"), out_count: 1i32, water_need: 250i32, water_consume: 250i32, lava_need: 400i32, lava_consume: 200i32 })
+    stonework.push(StoneworkGenRecipe { out_item: id_h("minecraft:obsidian"), out_count: 1i32, water_need: 1000i32, water_consume: 0i32, lava_need: 1000i32, lava_consume: 1000i32 })
+
+    let crusher: Vec<CrusherRecipe> = Vec.with_capacity<CrusherRecipe>(3u64)
+    crusher.push(CrusherRecipe { input: it("c:cobblestones/normal"), out_item: id_h("minecraft:gravel"), out_tag: 0u64 })
+    crusher.push(CrusherRecipe { input: it("c:gravels"), out_item: id_h("minecraft:sand"), out_tag: 0u64 })
+    crusher.push(CrusherRecipe { input: it("c:sands"), out_item: 0u64, out_tag: id_h("c:silicon") })
+
+    let laser_ore: Vec<LaserOreBand> = Vec.with_capacity<LaserOreBand>(81u64)
+    fill_laser_ore(mut laser_ore)
+
+    let laser_fluid: Vec<LaserFluidRecipe> = Vec.with_capacity<LaserFluidRecipe>(2u64)
+    laser_fluid.push(LaserFluidRecipe { catalyst: if_hash("purple_laser_lens"), entity_type: id_h("minecraft:wither"), out_fluid: if_hash("ether_gas"), out_mb: 10i32, depth_min: -64i32, depth_max: 256i32, dim_mask: 7u8 })
+    laser_fluid.push(LaserFluidRecipe { catalyst: if_hash("orange_laser_lens"), entity_type: 0u64, out_fluid: id_h("minecraft:lava"), out_mb: 100i32, depth_min: 5i32, depth_max: 20i32, dim_mask: 2u8 })
+
+    let smelting: Vec<SmeltRecipe> = Vec.with_capacity<SmeltRecipe>(111u64)
+    fill_smelting_a(mut smelting)
+    fill_smelting_b(mut smelting)
+
+    RecipeBook { dissolution, fluid_extractor, stonework, crusher, laser_ore, laser_fluid, smelting }
+}
+
+/// Returns `true` when `item_hash` satisfies `ing` (using `Data.tag_has` plus canonical vanilla/IF tag members for `SimHost`).
+pub fn ing_matches_item(ing: IngSpec, item_hash: u64) -> bool needs { marrow.Data } {
+    if ing.hash == 0u64 || item_hash == 0u64 { return false }
+    if !ing.is_tag { return ing.hash == item_hash }
+    if marrow.Data.tag_has(ing.hash, resource.ResourceKey { bits: item_hash }) { return true }
+    builtin_item_tag_has(ing.hash, item_hash)
+}
+
+/// Returns `true` when `fluid_hash` satisfies `ing` (fluid ID or `#c:*` fluid tag).
+pub fn ing_matches_fluid(ing: IngSpec, fluid_hash: u64) -> bool needs { marrow.Data } {
+    if ing.hash == 0u64 || fluid_hash == 0u64 { return false }
+    if !ing.is_tag { return ing.hash == fluid_hash }
+    if marrow.Data.tag_has(ing.hash, resource.ResourceKey { bits: fluid_hash }) { return true }
+    if ing.hash == id_h("c:experience") { return fluid_hash == if_hash("essence") }
+    if ing.hash == id_h("c:latex") { return fluid_hash == if_hash("latex") }
+    if ing.hash == id_h("c:meat") { return fluid_hash == if_hash("meat") }
+    if ing.hash == id_h("c:pink_slime") { return fluid_hash == if_hash("pink_slime") }
+    if ing.hash == id_h("c:biofuel") { return fluid_hash == if_hash("biofuel") }
+    if ing.hash == id_h("c:sewage") { return fluid_hash == if_hash("sewage") }
+    if ing.hash == id_h("c:sludge") { return fluid_hash == if_hash("sludge") }
+    if ing.hash == id_h("c:milk") { return fluid_hash == if_hash("milk") }
+    false
+}
+
+/// Static fallback for core IF and vanilla tag members so `SimHost` tests match without loading a full datapack.
+pub fn builtin_item_tag_has(tag_hash: u64, h: u64) -> bool {
+    if tag_hash == id_h("c:plastics") { return h == if_hash("plastic") }
+    if tag_hash == id_h("c:gears/iron") { return h == if_hash("iron_gear") }
+    if tag_hash == id_h("c:gears/gold") { return h == if_hash("gold_gear") }
+    if tag_hash == id_h("c:gears/diamond") { return h == if_hash("diamond_gear") }
+    if tag_hash == id_h("c:ingots/iron") { return h == id_h("minecraft:iron_ingot") }
+    if tag_hash == id_h("c:ingots/gold") { return h == id_h("minecraft:gold_ingot") }
+    if tag_hash == id_h("c:ingots/copper") { return h == id_h("minecraft:copper_ingot") }
+    if tag_hash == id_h("c:ingots/pink_slime") { return h == if_hash("pink_slime_ingot") }
+    if tag_hash == id_h("c:ingots") { return h == id_h("minecraft:iron_ingot") || h == id_h("minecraft:gold_ingot") || h == id_h("minecraft:copper_ingot") || h == id_h("minecraft:netherite_ingot") || h == if_hash("pink_slime_ingot") }
+    if tag_hash == id_h("c:gems/diamond") { return h == id_h("minecraft:diamond") }
+    if tag_hash == id_h("c:gems/lapis") { return h == id_h("minecraft:lapis_lazuli") }
+    if tag_hash == id_h("c:gems/emerald") { return h == id_h("minecraft:emerald") }
+    if tag_hash == id_h("c:dusts/redstone") { return h == id_h("minecraft:redstone") }
+    if tag_hash == id_h("c:storage_blocks/redstone") { return h == id_h("minecraft:redstone_block") }
+    if tag_hash == id_h("c:storage_blocks/coal") { return h == id_h("minecraft:coal_block") }
+    if tag_hash == id_h("c:slime_balls") { return h == id_h("minecraft:slime_ball") || h == if_hash("pink_slime") }
+    if tag_hash == id_h("c:cobblestones") || tag_hash == id_h("c:cobblestones/normal") { return h == id_h("minecraft:cobblestone") || h == id_h("minecraft:cobbled_deepslate") }
+    if tag_hash == id_h("c:gravels") { return h == id_h("minecraft:gravel") }
+    if tag_hash == id_h("c:sands") { return h == id_h("minecraft:sand") || h == id_h("minecraft:red_sand") }
+    if tag_hash == id_h("c:glass_panes") { return h == id_h("minecraft:glass_pane") }
+    if tag_hash == id_h("c:chests/wooden") { return h == id_h("minecraft:chest") || h == id_h("minecraft:trapped_chest") }
+    if tag_hash == id_h("c:mushrooms") { return h == id_h("minecraft:red_mushroom") || h == id_h("minecraft:brown_mushroom") }
+    if tag_hash == id_h("c:fertilizers") { return h == if_hash("fertilizer") || h == id_h("minecraft:bone_meal") }
+    if tag_hash == id_h("c:ores/iron") { return h == id_h("minecraft:iron_ore") || h == id_h("minecraft:deepslate_iron_ore") }
+    if tag_hash == id_h("c:raw_materials/iron") { return h == id_h("minecraft:raw_iron") }
+    if tag_hash == id_h("c:raw_materials/gold") { return h == id_h("minecraft:raw_gold") }
+    if tag_hash == id_h("c:raw_materials/copper") { return h == id_h("minecraft:raw_copper") }
+    if tag_hash == id_h("industrialforegoing:machine_frame/pity") { return h == if_hash("machine_frame_pity") }
+    if tag_hash == id_h("industrialforegoing:machine_frame/simple") { return h == if_hash("machine_frame_simple") }
+    if tag_hash == id_h("industrialforegoing:machine_frame/advanced") { return h == if_hash("machine_frame_advanced") }
+    if tag_hash == id_h("industrialforegoing:machine_frame/supreme") { return h == if_hash("machine_frame_supreme") }
+    if tag_hash == id_h("minecraft:logs") || tag_hash == id_h("minecraft:logs_that_burn") { return is_vanilla_log_item(h) }
+    if tag_hash == id_h("minecraft:smelts_to_glass") { return h == id_h("minecraft:sand") || h == id_h("minecraft:red_sand") }
+    if tag_hash == id_h("minecraft:coals") { return h == id_h("minecraft:coal") || h == id_h("minecraft:charcoal") }
+    if tag_hash == id_h("c:dyes") { return dye_index_for_item(h) < 16u8 }
+    let di: u8 = 0u8
+    while di < 16u8 {
+        if tag_hash == dye_tag_hash(di) { return h == dye_item_hash(di) }
+        di += 1u8
+    }
+    false
+}
+
+/// Returns vanilla furnace fuel burn time in ticks (`0` if not a fuel).
+/// Arbitrary modded `COOKING_FUEL` items are gated on `GAP-MA-04`.
+@budget(max_heap_allocs: 0)
+pub fn vanilla_fuel_ticks(h: u64) -> i32 {
+    if h == id_h("minecraft:lava_bucket") { return 20000i32 }
+    if h == id_h("minecraft:coal_block") { return 16000i32 }
+    if h == id_h("minecraft:dried_kelp_block") { return 4001i32 }
+    if h == id_h("minecraft:blaze_rod") { return 2400i32 }
+    if h == id_h("minecraft:coal") || h == id_h("minecraft:charcoal") { return 1600i32 }
+    if is_vanilla_log_item(h) || h == id_h("minecraft:oak_planks") || h == id_h("minecraft:spruce_planks") || h == id_h("minecraft:birch_planks") || h == id_h("minecraft:jungle_planks") || h == id_h("minecraft:acacia_planks") || h == id_h("minecraft:dark_oak_planks") || h == id_h("minecraft:mangrove_planks") || h == id_h("minecraft:cherry_planks") || h == id_h("minecraft:pale_oak_planks") || h == id_h("minecraft:bamboo_planks") || h == id_h("minecraft:bamboo_block") || h == id_h("minecraft:crafting_table") || h == id_h("minecraft:chest") || h == id_h("minecraft:bookshelf") || h == id_h("minecraft:barrel") || h == id_h("minecraft:ladder") { return 300i32 }
+    if h == id_h("minecraft:wooden_pickaxe") || h == id_h("minecraft:wooden_axe") || h == id_h("minecraft:wooden_shovel") || h == id_h("minecraft:wooden_hoe") || h == id_h("minecraft:wooden_sword") || h == id_h("minecraft:wooden_spear") { return 200i32 }
+    if h == id_h("minecraft:oak_slab") || h == id_h("minecraft:spruce_slab") || h == id_h("minecraft:birch_slab") || h == id_h("minecraft:jungle_slab") || h == id_h("minecraft:acacia_slab") || h == id_h("minecraft:dark_oak_slab") { return 150i32 }
+    if h == id_h("minecraft:stick") || h == id_h("minecraft:bowl") || h == id_h("minecraft:oak_sapling") || h == id_h("minecraft:spruce_sapling") || h == id_h("minecraft:birch_sapling") || h == id_h("minecraft:jungle_sapling") || h == id_h("minecraft:acacia_sapling") || h == id_h("minecraft:dark_oak_sapling") || h == id_h("minecraft:cherry_sapling") || h == id_h("minecraft:white_wool") || h == id_h("minecraft:azalea") { return 100i32 }
+    if h == id_h("minecraft:bamboo") || h == id_h("minecraft:scaffolding") { return 50i32 }
+    0i32
+}
+
+/// Returns `true` for vanilla log/wood/stripped-log item hashes.
+@budget(max_heap_allocs: 0)
+pub fn is_vanilla_log_item(h: u64) -> bool {
+    h == id_h("minecraft:oak_log") || h == id_h("minecraft:spruce_log") || h == id_h("minecraft:birch_log") || h == id_h("minecraft:jungle_log") || h == id_h("minecraft:acacia_log") || h == id_h("minecraft:dark_oak_log") || h == id_h("minecraft:mangrove_log") || h == id_h("minecraft:cherry_log") || h == id_h("minecraft:pale_oak_log") || h == id_h("minecraft:stripped_oak_log") || h == id_h("minecraft:stripped_spruce_log") || h == id_h("minecraft:stripped_birch_log") || h == id_h("minecraft:stripped_jungle_log") || h == id_h("minecraft:stripped_acacia_log") || h == id_h("minecraft:stripped_dark_oak_log") || h == id_h("minecraft:stripped_mangrove_log") || h == id_h("minecraft:stripped_cherry_log") || h == id_h("minecraft:stripped_pale_oak_log") || h == id_h("minecraft:oak_wood") || h == id_h("minecraft:spruce_wood") || h == id_h("minecraft:birch_wood") || h == id_h("minecraft:jungle_wood") || h == id_h("minecraft:acacia_wood") || h == id_h("minecraft:dark_oak_wood") || h == id_h("minecraft:mangrove_wood") || h == id_h("minecraft:cherry_wood") || h == id_h("minecraft:pale_oak_wood") || h == id_h("minecraft:crimson_stem") || h == id_h("minecraft:warped_stem") || h == id_h("minecraft:stripped_crimson_stem") || h == id_h("minecraft:stripped_warped_stem")
+}
+
+/// Returns `true` when `h` is a valid BioReactor organic input.
+pub fn is_bioreactor_input(h: u64) -> bool needs { marrow.Data } {
+    if h == 0u64 { return false }
+    if marrow.Data.tag_has(id_h("industrialforegoing:bioreactor"), resource.ResourceKey { bits: h }) { return true }
+    if marrow.Data.tag_has(id_h("minecraft:saplings"), resource.ResourceKey { bits: h }) { return true }
+    if marrow.Data.tag_has(id_h("c:seeds"), resource.ResourceKey { bits: h }) { return true }
+    if marrow.Data.tag_has(id_h("c:crops"), resource.ResourceKey { bits: h }) { return true }
+    if marrow.Data.tag_has(id_h("c:mushrooms"), resource.ResourceKey { bits: h }) { return true }
+    if marrow.Data.tag_has(id_h("c:dyes"), resource.ResourceKey { bits: h }) { return true }
+    h == id_h("minecraft:wheat_seeds") || h == id_h("minecraft:beetroot_seeds") || h == id_h("minecraft:melon_seeds") || h == id_h("minecraft:pumpkin_seeds") || h == id_h("minecraft:torchflower_seeds") || h == id_h("minecraft:pitcher_pod") || h == id_h("minecraft:wheat") || h == id_h("minecraft:carrot") || h == id_h("minecraft:potato") || h == id_h("minecraft:beetroot") || h == id_h("minecraft:nether_wart") || h == id_h("minecraft:cactus") || h == id_h("minecraft:sugar_cane") || h == id_h("minecraft:sweet_berries") || h == id_h("minecraft:glow_berries") || h == id_h("minecraft:red_mushroom") || h == id_h("minecraft:brown_mushroom") || h == id_h("minecraft:crimson_fungus") || h == id_h("minecraft:warped_fungus") || h == id_h("minecraft:kelp") || h == id_h("minecraft:bamboo") || h == id_h("minecraft:cocoa_beans") || h == id_h("minecraft:melon_slice") || h == id_h("minecraft:pumpkin") || h == id_h("minecraft:apple") || h == id_h("minecraft:oak_sapling") || h == id_h("minecraft:spruce_sapling") || h == id_h("minecraft:birch_sapling") || h == id_h("minecraft:jungle_sapling") || h == id_h("minecraft:acacia_sapling") || h == id_h("minecraft:dark_oak_sapling") || h == id_h("minecraft:cherry_sapling") || h == id_h("minecraft:mangrove_propagule") || h == id_h("minecraft:pale_oak_sapling")
+}
+
+/// Returns the `i`-th (`0..6`) Sludge Refiner output item hash (`#industrialforegoing:sludge`).
+@budget(max_heap_allocs: 0)
+pub fn sludge_output_at(i: u64) -> u64 {
+    match i % 6u64 {
+        0u64 => id_h("minecraft:dirt"),
+        1u64 => id_h("minecraft:clay"),
+        2u64 => id_h("minecraft:gravel"),
+        3u64 => id_h("minecraft:sand"),
+        4u64 => id_h("minecraft:red_sand"),
+        _ => id_h("minecraft:soul_sand"),
+    }
+}
+
+/// Maps a raw ore / ore block item hash to its canonical ore-meat tag hash (or `0` if unsupported).
+@budget(max_heap_allocs: 0)
+pub fn ore_meat_tag_for_input(h: u64) -> u64 {
+    if h == id_h("minecraft:raw_iron") || h == id_h("minecraft:iron_ore") || h == id_h("minecraft:deepslate_iron_ore") { return id_h("c:raw_materials/iron") }
+    if h == id_h("minecraft:raw_gold") || h == id_h("minecraft:gold_ore") || h == id_h("minecraft:deepslate_gold_ore") || h == id_h("minecraft:nether_gold_ore") { return id_h("c:raw_materials/gold") }
+    if h == id_h("minecraft:raw_copper") || h == id_h("minecraft:copper_ore") || h == id_h("minecraft:deepslate_copper_ore") { return id_h("c:raw_materials/copper") }
+    0u64
+}
+
+/// Maps an ore-meat tag hash to the Fluid Sieving Machine output item hash (or `0`).
+@budget(max_heap_allocs: 0)
+pub fn ore_meat_sieve_output(tag: u64) -> u64 {
+    if tag == id_h("c:raw_materials/iron") { return id_h("minecraft:iron_ingot") }
+    if tag == id_h("c:raw_materials/gold") { return id_h("minecraft:gold_ingot") }
+    if tag == id_h("c:raw_materials/copper") { return id_h("minecraft:copper_ingot") }
+    0u64
+}
+
+/// Human-readable label for an ore-meat tag hash.
+@budget(max_heap_allocs: 0)
+pub fn ore_meat_label(tag: u64) -> str {
+    if tag == id_h("c:raw_materials/iron") { return "Iron" }
+    if tag == id_h("c:raw_materials/gold") { return "Gold" }
+    if tag == id_h("c:raw_materials/copper") { return "Copper" }
+    ""
+}
+
+/// Exact upstream `DyeMixerTile.colorUsages` `(r, g, b)` cost for dye index `0..15`.
+@budget(max_heap_allocs: 0)
+pub fn dye_mixer_cost(dye: u8) -> (i32, i32, i32) {
+    match dye {
+        0u8 => (1i32, 1i32, 1i32),
+        1u8 => (1i32, 1i32, 1i32),
+        2u8 => (1i32, 0i32, 1i32),
+        3u8 => (0i32, 0i32, 1i32),
+        4u8 => (0i32, 1i32, 1i32),
+        5u8 => (0i32, 1i32, 0i32),
+        6u8 => (1i32, 0i32, 0i32),
+        7u8 => (1i32, 1i32, 1i32),
+        8u8 => (1i32, 1i32, 1i32),
+        9u8 => (0i32, 0i32, 1i32),
+        10u8 => (1i32, 0i32, 1i32),
+        11u8 => (0i32, 0i32, 3i32),
+        12u8 => (1i32, 1i32, 1i32),
+        13u8 => (0i32, 3i32, 0i32),
+        14u8 => (3i32, 0i32, 0i32),
+        15u8 => (1i32, 1i32, 1i32),
+        _ => (1i32, 1i32, 1i32),
+    }
+}
+
+/// Returns `true` when `h` is a pink-colored item accepted by `mycelial_pink`.
+@budget(max_heap_allocs: 0)
+pub fn is_pink_gen_item(h: u64) -> bool {
+    h == id_h("minecraft:pink_dye") || h == id_h("minecraft:pink_wool") || h == id_h("minecraft:pink_carpet") || h == id_h("minecraft:pink_concrete") || h == id_h("minecraft:pink_concrete_powder") || h == id_h("minecraft:pink_terracotta") || h == id_h("minecraft:pink_glazed_terracotta") || h == id_h("minecraft:pink_stained_glass") || h == id_h("minecraft:pink_stained_glass_pane") || h == id_h("minecraft:pink_tulip") || h == id_h("minecraft:pink_petals") || h == id_h("minecraft:pink_candle") || h == id_h("minecraft:pink_bed") || h == id_h("minecraft:pink_banner") || h == id_h("minecraft:pink_shulker_box") || h == id_h("industrialforegoing:pink_slime") || h == id_h("industrialforegoing:pink_slime_ingot") || h == id_h("industrialforegoing:pink_slime_block")
+}
+
+/// Finds the first matching smelting recipe for `item_hash`.
+pub fn find_smelt_recipe(book: RecipeBook, item_hash: u64) -> Option<SmeltRecipe> needs { marrow.Data } {
+    if item_hash == 0u64 { return .None }
+    let i: u64 = 0u64
+    while i < book.smelting.len() {
+        if ing_matches_item(book.smelting[i].input, item_hash) { return .Some(book.smelting[i]) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Finds the first matching Crusher recipe output item hash for `item_hash` (`0` if none).
+pub fn find_crusher_output(book: RecipeBook, item_hash: u64) -> u64 needs { marrow.Data } {
+    if item_hash == 0u64 { return 0u64 }
+    let i: u64 = 0u64
+    while i < book.crusher.len() {
+        let r: CrusherRecipe = book.crusher[i]
+        if r.out_item != 0u64 && ing_matches_item(r.input, item_hash) { return r.out_item }
+        i += 1u64
+    }
+    0u64
+}
+
+/// Matches a Dissolution Chamber recipe against 8 input slot item hashes and `(fluid_hash, fluid_mb)`.
+/// Uses exact bipartite slot matching so duplicate ingredients cannot alias one slot.
+pub fn find_dissolution_recipe(book: RecipeBook, slot_hashes: [u64; 8], fluid_hash: u64, fluid_mb: i32) -> Option<u64> needs { marrow.Data } {
+    let non_empty: u8 = 0u8
+    let s: u64 = 0u64
+    while s < 8u64 { if slot_hashes[s] != 0u64 { non_empty += 1u8 }; s += 1u64 }
+    let ri: u64 = 0u64
+    while ri < book.dissolution.len() {
+        let r: DissolutionRecipe = book.dissolution[ri]
+        if r.in_count == non_empty && fluid_mb >= r.in_fluid_mb && (r.in_fluid_mb == 0i32 || ing_matches_fluid(r.in_fluid, fluid_hash)) {
+            let used: [bool; 8] = [false; 8]
+            let ok: bool = true
+            // Match exact-item ingredients first, then tag ingredients, to avoid greedy stealing.
+            let pass: u8 = 0u8
+            while pass < 2u8 && ok {
+                let k: u64 = 0u64
+                while k < r.in_count.to_u64() && ok {
+                    let ing: IngSpec = r.inputs[k]
+                    if (pass == 0u8 && !ing.is_tag) || (pass == 1u8 && ing.is_tag) {
+                        let found: bool = false
+                        let j: u64 = 0u64
+                        while j < 8u64 {
+                            if !used[j] && slot_hashes[j] != 0u64 && ing_matches_item(ing, slot_hashes[j]) {
+                                used[j] = true
+                                found = true
+                                break
+                            }
+                            j += 1u64
+                        }
+                        if !found { ok = false }
+                    }
+                    k += 1u64
+                }
+                pass += 1u8
+            }
+            if ok { return .Some(ri) }
+        }
+        ri += 1u64
+    }
+    .None
+}
+
+/// Looks up canonical vanilla enchantment ID string for `ench_hash` (empty string if unknown/modded).
+@budget(max_heap_allocs: 0)
+pub fn vanilla_enchant_id(h: u64) -> str {
+    if h == id_h("minecraft:protection") { return "minecraft:protection" }
+    if h == id_h("minecraft:fire_protection") { return "minecraft:fire_protection" }
+    if h == id_h("minecraft:feather_falling") { return "minecraft:feather_falling" }
+    if h == id_h("minecraft:blast_protection") { return "minecraft:blast_protection" }
+    if h == id_h("minecraft:projectile_protection") { return "minecraft:projectile_protection" }
+    if h == id_h("minecraft:respiration") { return "minecraft:respiration" }
+    if h == id_h("minecraft:aqua_affinity") { return "minecraft:aqua_affinity" }
+    if h == id_h("minecraft:thorns") { return "minecraft:thorns" }
+    if h == id_h("minecraft:depth_strider") { return "minecraft:depth_strider" }
+    if h == id_h("minecraft:frost_walker") { return "minecraft:frost_walker" }
+    if h == id_h("minecraft:binding_curse") { return "minecraft:binding_curse" }
+    if h == id_h("minecraft:soul_speed") { return "minecraft:soul_speed" }
+    if h == id_h("minecraft:swift_sneak") { return "minecraft:swift_sneak" }
+    if h == id_h("minecraft:sharpness") { return "minecraft:sharpness" }
+    if h == id_h("minecraft:smite") { return "minecraft:smite" }
+    if h == id_h("minecraft:bane_of_arthropods") { return "minecraft:bane_of_arthropods" }
+    if h == id_h("minecraft:knockback") { return "minecraft:knockback" }
+    if h == id_h("minecraft:fire_aspect") { return "minecraft:fire_aspect" }
+    if h == id_h("minecraft:looting") { return "minecraft:looting" }
+    if h == id_h("minecraft:sweeping_edge") { return "minecraft:sweeping_edge" }
+    if h == id_h("minecraft:efficiency") { return "minecraft:efficiency" }
+    if h == id_h("minecraft:silk_touch") { return "minecraft:silk_touch" }
+    if h == id_h("minecraft:unbreaking") { return "minecraft:unbreaking" }
+    if h == id_h("minecraft:fortune") { return "minecraft:fortune" }
+    if h == id_h("minecraft:power") { return "minecraft:power" }
+    if h == id_h("minecraft:punch") { return "minecraft:punch" }
+    if h == id_h("minecraft:flame") { return "minecraft:flame" }
+    if h == id_h("minecraft:infinity") { return "minecraft:infinity" }
+    if h == id_h("minecraft:luck_of_the_sea") { return "minecraft:luck_of_the_sea" }
+    if h == id_h("minecraft:lure") { return "minecraft:lure" }
+    if h == id_h("minecraft:loyalty") { return "minecraft:loyalty" }
+    if h == id_h("minecraft:impaling") { return "minecraft:impaling" }
+    if h == id_h("minecraft:riptide") { return "minecraft:riptide" }
+    if h == id_h("minecraft:channeling") { return "minecraft:channeling" }
+    if h == id_h("minecraft:multishot") { return "minecraft:multishot" }
+    if h == id_h("minecraft:quick_charge") { return "minecraft:quick_charge" }
+    if h == id_h("minecraft:piercing") { return "minecraft:piercing" }
+    if h == id_h("minecraft:density") { return "minecraft:density" }
+    if h == id_h("minecraft:breach") { return "minecraft:breach" }
+    if h == id_h("minecraft:wind_burst") { return "minecraft:wind_burst" }
+    if h == id_h("minecraft:mending") { return "minecraft:mending" }
+    if h == id_h("minecraft:vanishing_curse") { return "minecraft:vanishing_curse" }
+    if h == id_h("minecraft:lunge") { return "minecraft:lunge" }
+    ""
+}
+
+/// Returns `(max_level, rarity_weight)` for a vanilla enchantment hash (defaults to `(5, 2)`).
+@budget(max_heap_allocs: 0)
+pub fn vanilla_enchant_meta(h: u64) -> (i32, i32) {
+    if h == id_h("minecraft:protection") { return (4i32, 10i32) }
+    if h == id_h("minecraft:fire_protection") { return (4i32, 5i32) }
+    if h == id_h("minecraft:feather_falling") { return (4i32, 5i32) }
+    if h == id_h("minecraft:blast_protection") { return (4i32, 2i32) }
+    if h == id_h("minecraft:projectile_protection") { return (4i32, 5i32) }
+    if h == id_h("minecraft:respiration") { return (3i32, 2i32) }
+    if h == id_h("minecraft:aqua_affinity") { return (1i32, 2i32) }
+    if h == id_h("minecraft:thorns") { return (3i32, 1i32) }
+    if h == id_h("minecraft:depth_strider") { return (3i32, 2i32) }
+    if h == id_h("minecraft:frost_walker") { return (2i32, 2i32) }
+    if h == id_h("minecraft:binding_curse") { return (1i32, 1i32) }
+    if h == id_h("minecraft:soul_speed") { return (3i32, 1i32) }
+    if h == id_h("minecraft:swift_sneak") { return (3i32, 1i32) }
+    if h == id_h("minecraft:sharpness") { return (5i32, 10i32) }
+    if h == id_h("minecraft:smite") { return (5i32, 5i32) }
+    if h == id_h("minecraft:bane_of_arthropods") { return (5i32, 5i32) }
+    if h == id_h("minecraft:knockback") { return (2i32, 5i32) }
+    if h == id_h("minecraft:fire_aspect") { return (2i32, 2i32) }
+    if h == id_h("minecraft:looting") { return (3i32, 2i32) }
+    if h == id_h("minecraft:sweeping_edge") { return (3i32, 2i32) }
+    if h == id_h("minecraft:efficiency") { return (5i32, 10i32) }
+    if h == id_h("minecraft:silk_touch") { return (1i32, 1i32) }
+    if h == id_h("minecraft:unbreaking") { return (3i32, 5i32) }
+    if h == id_h("minecraft:fortune") { return (3i32, 2i32) }
+    if h == id_h("minecraft:power") { return (5i32, 10i32) }
+    if h == id_h("minecraft:punch") { return (2i32, 2i32) }
+    if h == id_h("minecraft:flame") { return (1i32, 2i32) }
+    if h == id_h("minecraft:infinity") { return (1i32, 1i32) }
+    if h == id_h("minecraft:luck_of_the_sea") { return (3i32, 2i32) }
+    if h == id_h("minecraft:lure") { return (3i32, 2i32) }
+    if h == id_h("minecraft:loyalty") { return (3i32, 5i32) }
+    if h == id_h("minecraft:impaling") { return (5i32, 2i32) }
+    if h == id_h("minecraft:riptide") { return (3i32, 2i32) }
+    if h == id_h("minecraft:channeling") { return (1i32, 1i32) }
+    if h == id_h("minecraft:multishot") { return (1i32, 2i32) }
+    if h == id_h("minecraft:quick_charge") { return (3i32, 5i32) }
+    if h == id_h("minecraft:piercing") { return (4i32, 10i32) }
+    if h == id_h("minecraft:density") { return (5i32, 10i32) }
+    if h == id_h("minecraft:breach") { return (4i32, 2i32) }
+    if h == id_h("minecraft:wind_burst") { return (3i32, 2i32) }
+    if h == id_h("minecraft:mending") { return (1i32, 2i32) }
+    if h == id_h("minecraft:vanishing_curse") { return (1i32, 1i32) }
+    if h == id_h("minecraft:lunge") { return (3i32, 5i32) }
+    (5i32, 2i32)
+}

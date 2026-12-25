@@ -1,0 +1,18 @@
+{
+  "type": "industrialforegoing:dissolution_chamber",
+  "input": [
+    "#c:glass_panes",
+    "#c:glass_panes",
+    "#c:glass_panes",
+    "#c:glass_panes",
+    "#c:dyes/lime"
+  ],
+  "inputFluid": {
+    "amount": 250,
+    "ingredient": "industrialforegoing:latex"
+  },
+  "output": {
+    "id": "industrialforegoing:lime_laser_lens"
+  },
+  "processingTime": 100
+}

@@ -1,0 +1,476 @@
+namespace industrialforegoing
+
+// Server-side item behaviors: Fertilizer, Straw (9 handlers), Meat Feeder
+// (inventory + optional `accessories` `hat` slot), Mob Imprisonment Tool,
+// Machine Settings Copier, IF fluid buckets, and all 7 Infinity items.
+
+/// Computes unit look vector from Minecraft `(yaw, pitch)` in degrees.
+@budget(max_heap_allocs: 0)
+pub fn look_dir(yaw_deg: f32, pitch_deg: f32) -> marrow.Vec3d {
+    let rad: f64 = 0.017453292519943295
+    let y: f64 = yaw_deg.to_f64() * rad
+    let p: f64 = pitch_deg.to_f64() * rad
+    let cp: f64 = fast_cos(p)
+    marrow.Vec3d { x: -fast_sin(y) * cp, y: -fast_sin(p), z: fast_cos(y) * cp }
+}
+
+/// Consumes `fuel_mb` biofuel (preferred) or `fe_cost` FE from an Infinity item's `IfItemData`.
+/// Returns `true` if paid (always `true` when `creative` or `free_energy`).
+@budget(max_heap_allocs: 0)
+pub fn consume_infinity_cost(mut d: IfItemData, fe_cost: i64, fuel_mb: i32, creative: bool, free_energy: bool) -> bool {
+    if creative || free_energy { return true }
+    if fuel_mb > 0i32 && d.fluid_mb >= fuel_mb {
+        d.fluid_mb -= fuel_mb
+        return true
+    }
+    if fe_cost > 0i64 && d.energy >= fe_cost {
+        d.energy -= fe_cost
+        let max_t: u8 = infinity_tier_for_power(d.energy)
+        if d.selected_tier > max_t { d.selected_tier = max_t }
+        return true
+    }
+    false
+}
+
+/// Places a fluid source block from a filled bucket item at `tgt`.
+pub fn place_fluid_bucket(pid: u32, slot: u16, fluid_hash: u64, tgt: BlockCoord, creative: bool) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    if fluid_hash == 0u64 { return false }
+    if !marrow.WorldRead.player_may_interact(pid, tgt.dim, tgt.x, tgt.y, tgt.z) { return false }
+    let sid: u32 = marrow.WorldRead.get_block(tgt.dim, tgt.x, tgt.y, tgt.z)
+    if !is_replaceable_state(sid) { return false }
+    let sname: str = fluid_source_state_name(fluid_hash)
+    if sname.is_empty() { return false }
+    let .Some(fsid) = marrow.WorldRead.block_state_id(sname) else { return false }
+    marrow.WorldWrite.set_block(tgt.dim, tgt.x, tgt.y, tgt.z, fsid)
+    marrow.WorldWrite.play_sound(id_h("minecraft:item.bucket.empty"), 0u64, tgt.dim, marrow.Vec3d { x: tgt.x.to_f64() + 0.5, y: tgt.y.to_f64() + 0.5, z: tgt.z.to_f64() + 0.5 }, 1.0f32, 1.0f32, 0u16)
+    if !creative {
+        let _ = marrow.WorldWrite.set_player_slot(pid, slot, make_stack_handle(id_h("minecraft:bucket"), 1u32, 0u32))
+    }
+    true
+}
+
+/// Applies one of the 9 upstream `StrawHandler` effects for `fluid_hash` to `pid`.
+pub fn apply_straw_effect(mut st: LiveState, pid: u32, fluid_hash: u64) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let eid_bits: u64 = pid.to_u64()
+    let eid: ai.EntityId = ai.EntityId { bits: eid_bits }
+    if fluid_hash == id_h("minecraft:water") {
+        let _ = marrow.WorldWrite.player_clear_fire(pid)
+        // Upstream WaterStrawHandler: drinking water within 120 ticks (6s) of lava drops 1 obsidian!
+        let i: u64 = 0u64
+        while i < st.lava_drinks.len() {
+            if st.lava_drinks[i].player_id == pid {
+                if st.server_tick >= st.lava_drinks[i].tick && st.server_tick - st.lava_drinks[i].tick < 120u64 {
+                    give_or_drop(pid, stack_new(id_h("minecraft:obsidian"), 1i32, 0u32))
+                }
+                st.lava_drinks[i].tick = 0u64
+                break
+            }
+            i += 1u64
+        }
+        return true
+    }
+    if fluid_hash == id_h("minecraft:lava") {
+        let _ = marrow.WorldWrite.apply_damage(eid, id_h("minecraft:lava"), 7.0f32, ai.EntityId { bits: 0u64 })
+        let _ = marrow.WorldWrite.entity_set_fire(eid, 600i32)
+        let found: bool = false
+        let i: u64 = 0u64
+        while i < st.lava_drinks.len() {
+            if st.lava_drinks[i].player_id == pid { st.lava_drinks[i].tick = st.server_tick; found = true; break }
+            i += 1u64
+        }
+        if !found && st.lava_drinks.len() < 64u64 {
+            st.lava_drinks.push(LavaDrinkRec { player_id: pid, tick: st.server_tick })
+        }
+        return true
+    }
+    if fluid_hash == if_hash("milk") {
+        let _ = marrow.WorldWrite.player_clear_effects(pid)
+        return true
+    }
+    if fluid_hash == if_hash("essence") {
+        // 1000 mB essence = 50 XP (20 mB per XP, matching Sewer & EssenceStrawHandler).
+        let _ = marrow.WorldWrite.player_add_xp(pid, 50i32)
+        return true
+    }
+    if fluid_hash == if_hash("biofuel") {
+        let _ = marrow.WorldWrite.player_effect(eid_bits, id_h("minecraft:speed"), 800i32, 0u8, false, true)
+        let _ = marrow.WorldWrite.player_effect(eid_bits, id_h("minecraft:haste"), 800i32, 0u8, false, true)
+        return true
+    }
+    if fluid_hash == if_hash("sludge") {
+        let _ = marrow.WorldWrite.player_effect(eid_bits, id_h("minecraft:wither"), 600i32, 0u8, false, true)
+        let _ = marrow.WorldWrite.player_effect(eid_bits, id_h("minecraft:blindness"), 1000i32, 0u8, false, true)
+        let _ = marrow.WorldWrite.player_effect(eid_bits, id_h("minecraft:slowness"), 1200i32, 1u8, false, true)
+        return true
+    }
+    if fluid_hash == if_hash("sewage") {
+        let _ = marrow.WorldWrite.player_effect(eid_bits, id_h("minecraft:nausea"), 1200i32, 0u8, false, true)
+        let _ = marrow.WorldWrite.player_effect(eid_bits, id_h("minecraft:slowness"), 1200i32, 0u8, false, true)
+        return true
+    }
+    if fluid_hash == if_hash("meat") {
+        let _ = marrow.WorldWrite.player_effect(eid_bits, id_h("minecraft:absorption"), 100i32, 2u8, false, true)
+        let _ = marrow.WorldWrite.player_effect(eid_bits, id_h("minecraft:saturation"), 300i32, 2u8, false, true)
+        return true
+    }
+    if fluid_hash == if_hash("latex") {
+        let _ = marrow.WorldWrite.player_effect(eid_bits, id_h("minecraft:poison"), 1000i32, 2u8, false, true)
+        let _ = marrow.WorldWrite.player_effect(eid_bits, id_h("minecraft:slowness"), 1000i32, 2u8, false, true)
+        return true
+    }
+    false
+}
+
+/// Uses the `straw` to drink 1000 mB from an in-world fluid source block or a targeted IF machine tank.
+pub fn use_straw(mut st: LiveState, pid: u32, dim: i32) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let .Some((pos, yaw, pitch)) = marrow.WorldRead.player_pose(pid) else { return false }
+    let eye: f32 = marrow.WorldRead.player_eye_height(pid) ?? 1.62f32
+    let origin: marrow.Vec3d = marrow.Vec3d { x: pos.x, y: pos.y + eye.to_f64(), z: pos.z }
+    let .Some(hit) = marrow.WorldRead.raycast_shapes(dim, origin, look_dir(yaw, pitch), 5.0f32, marrow.RAYCAST_HIT_FLUIDS | marrow.RAYCAST_FLUID_SOURCE_ONLY) else { return false }
+    let hc: BlockCoord = BlockCoord { dim: hit.dim, x: hit.x, y: hit.y, z: hit.z }
+    if find_machine(st.machines.view_of(), hc) is .Some(mi) {
+        let (fh, _, amt) = if_fluid_extract(mut st, mi, FACE_NONE, 0u64, 1000i32, true)
+        if amt >= 1000i32 && apply_straw_effect(mut st, pid, fh) {
+            let _ = if_fluid_extract(mut st, mi, FACE_NONE, fh, 1000i32, false)
+            marrow.WorldWrite.play_sound(id_h("minecraft:entity.generic.drink"), 0u64, dim, origin, 1.0f32, 1.0f32, 0u16)
+            return true
+        }
+        return false
+    }
+    if marrow.WorldRead.block_meta(hit.block_id) is .Some(bm) {
+        if bm.fluid_hash != 0u64 && (bm.flags & marrow.BLOCK_META_FLUID_SOURCE) != 0u8 {
+            if marrow.WorldRead.player_may_interact(pid, hit.dim, hit.x, hit.y, hit.z) && apply_straw_effect(mut st, pid, bm.fluid_hash) {
+                marrow.WorldWrite.set_block(hit.dim, hit.x, hit.y, hit.z, 0u32)
+                marrow.WorldWrite.play_sound(id_h("minecraft:entity.generic.drink"), 0u64, dim, origin, 1.0f32, 1.0f32, 0u16)
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Copies (when `sneak`) or pastes (when `!sneak`) machine settings with `machine_settings_copier`.
+pub fn use_settings_copier(mut st: LiveState, pid: u32, slot: u16, held: IfStack, mi: u64, sneak: bool) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    if sneak {
+        let d: IfItemData = item_data_default()
+        d.flags = IFF_HAS_SETTINGS
+            | (if st.machines[mi].show_area { IFF_SET_AREA } else { 0u16 })
+            | (if st.machines[mi].locked { IFF_SET_LOCKED } else { 0u16 })
+        d.set_rs = st.machines[mi].rs_mode
+        d.set_modes = [st.machines[mi].mode_a, st.machines[mi].mode_b, st.machines[mi].mode_c, st.machines[mi].mode_d, st.machines[mi].mode_e]
+        d.set_aux = st.machines[mi].aux_i32
+        d.set_io = st.machines[mi].side_io
+        let .Some(mid) = write_item_data(0u32, d, false, false, 0u32, 0u32) else { return false }
+        let flagged: u32 = marrow.WorldWrite.component_intern_snbt(mid, marrow.SNBT_ITEM_COMPONENTS, "{\"minecraft:custom_model_data\":{flags:[true]}}")
+        let use_mid: u32 = if flagged != marrow.META_ID_INVALID && flagged != 0u32 && (read_item_data(flagged).flags & IFF_HAS_SETTINGS) != 0u16 { flagged } else { mid }
+        let _ = marrow.WorldWrite.set_player_slot(pid, slot, make_stack_handle(held.item_hash, 1u32, use_mid))
+        let _ = marrow.WorldWrite.send_player_message(pid, 1u8, "Copied machine settings")
+        return true
+    }
+    let d: IfItemData = read_item_data(held.meta_id)
+    if (d.flags & IFF_HAS_SETTINGS) == 0u16 { return false }
+    st.machines[mi].rs_mode = d.set_rs & 3u8
+    st.machines[mi].side_io = d.set_io
+    st.machines[mi].show_area = (d.flags & IFF_SET_AREA) != 0u16
+    st.machines[mi].locked = (d.flags & IFF_SET_LOCKED) != 0u16
+    if st.machines[mi].kind != MK_CONVEYOR {
+        st.machines[mi].mode_a = d.set_modes[0u64]
+        st.machines[mi].mode_b = d.set_modes[1u64]
+        st.machines[mi].mode_c = d.set_modes[2u64]
+        st.machines[mi].mode_d = d.set_modes[3u64]
+        st.machines[mi].mode_e = d.set_modes[4u64]
+    }
+    st.dirty = true
+    let _ = marrow.WorldWrite.send_player_message(pid, 1u8, "Pasted machine settings")
+    true
+}
+
+/// Captures a living non-player mob into an empty `mob_imprisonment_tool` (full NBT snapshot awaits `GAP-IF-01`).
+pub fn mit_capture(st: LiveState, pid: u32, slot: u16, held: IfStack, target: ai.EntityId) -> bool needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    let cur_d: IfItemData = read_item_data(held.meta_id)
+    if (cur_d.flags & IFF_HAS_MOB) != 0u16 { return false }
+    let .Some(ed) = marrow.WorldRead.entity_details(target) else { return false }
+    if (ed.flags & marrow.ED_FLAG_LIVING) == 0u32 || (ed.flags & marrow.ED_FLAG_IS_PLAYER) != 0u32 || ed.health <= 0.0f32 { return false }
+    if st.cfg.only_owner_can_capture && (ed.flags & marrow.ED_FLAG_TAMED) != 0u32 && (ed.flags & marrow.ED_FLAG_HAS_OWNER) != 0u32 {
+        return false
+    }
+    let .Some(ei) = marrow.WorldRead.entity_get(target) else { return false }
+    if ei.type_hash == 0u64 || ei.type_hash == id_h("minecraft:ender_dragon") || ei.type_hash == id_h("minecraft:wither") { return false }
+    if marrow.Data.tag_has(id_h("industrialforegoing:mob_imprisonment_tool_blacklist"), resource.ResourceKey { bits: ei.type_hash }) { return false }
+    let nbuf: [u8; 96] = [0u8; 96]
+    let nl: i64 = marrow.WorldRead.entity_display_name(target, mut nbuf)
+    let nm: str = if nl > 0i64 && nl <= 96i64 {
+        std.text.from_utf8_slice(nbuf[0u64..nl.to_u64()]) ?? "Mob"
+    } else { "Mob" }
+    let d: IfItemData = item_data_default()
+    d.flags = IFF_HAS_MOB | (if (ed.flags & marrow.ED_FLAG_BABY) != 0u32 { IFF_MOB_BABY } else { 0u16 })
+    d.mob_type = ei.type_hash
+    d.mob_hp = clamp_i32(ed.health.to_i32(), 1i32, 100_000i32)
+    d.mob_max_hp = clamp_i32(ed.max_health.to_i32(), 1i32, 100_000i32)
+    d.mob_name = move nm
+    let .Some(mid) = write_item_data(0u32, d, false, false, 0u32, 0u32) else { return false }
+    let c1: u32 = ((ei.type_hash & 0x00FF_FFFFu64).to_u32()) | 0x40_4040u32
+    let c2: u32 = (((ei.type_hash >> 24u64) & 0x00FF_FFFFu64).to_u32()) | 0x30_3030u32
+    let tinted: u32 = marrow.WorldWrite.component_intern_snbt(mid, marrow.SNBT_ITEM_COMPONENTS, "{\"minecraft:custom_model_data\":{colors:[${c1},${c2},65280]}}")
+    let use_mid: u32 = if tinted != marrow.META_ID_INVALID && tinted != 0u32 && (read_item_data(tinted).flags & IFF_HAS_MOB) != 0u16 { tinted } else { mid }
+    // Despawn FIRST to guarantee zero mob duplication on failure!
+    if !marrow.WorldWrite.entity_despawn(target) { return false }
+    let _ = marrow.WorldWrite.set_player_slot(pid, slot, make_stack_handle(held.item_hash, 1u32, use_mid))
+    true
+}
+
+/// Releases a captured mob from `mob_imprisonment_tool` at `tgt`.
+pub fn mit_release(pid: u32, slot: u16, held: IfStack, tgt: BlockCoord) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let d: IfItemData = read_item_data(held.meta_id)
+    if (d.flags & IFF_HAS_MOB) == 0u16 || d.mob_type == 0u64 { return false }
+    if !marrow.WorldRead.player_may_interact(pid, tgt.dim, tgt.x, tgt.y, tgt.z) { return false }
+    let snbt: str = if (d.flags & IFF_MOB_BABY) != 0u16 {
+        "{Health:${d.mob_hp}.0f,Age:-24000}"
+    } else {
+        "{Health:${d.mob_hp}.0f}"
+    }
+    let eid: ai.EntityId = marrow.WorldWrite.spawn_entity_nbt(
+        tgt.dim,
+        marrow.Vec3d { x: tgt.x.to_f64() + 0.5, y: tgt.y.to_f64(), z: tgt.z.to_f64() + 0.5 },
+        d.mob_type,
+        snbt,
+    )
+    if eid.bits == 0u64 { return false }
+    let _ = marrow.WorldWrite.set_player_slot(pid, slot, make_stack_handle(held.item_hash, 1u32, 0u32))
+    true
+}
+
+/// Handles Infinity Drill AoE mining (`(2r+1) x (2r+1)` plane perpendicular to `face`).
+pub fn handle_infinity_drill_break(mut st: LiveState, pid: u32, slot: u16, held: IfStack, pos: BlockCoord, face: u8, creative: bool) needs { marrow.WorldRead, marrow.WorldWrite } {
+    if st.in_aoe_break { return }
+    let d: IfItemData = read_item_data(held.meta_id)
+    let max_t: u8 = infinity_tier_for_power(d.energy)
+    let tier: u8 = if d.selected_tier > max_t { max_t } else { d.selected_tier }
+    let r: i32 = tier.to_i32()
+    if r <= 0i32 { return }
+    st.in_aoe_break = true
+    let changed: bool = false
+    let a: i32 = -r
+    while a <= r {
+        let b: i32 = -r
+        while b <= r {
+            if a != 0i32 || b != 0i32 {
+                let (bx, by, bz): (i32, i32, i32) = if face == DIR_UP || face == DIR_DOWN {
+                    (pos.x + a, pos.y, pos.z + b)
+                } else if face == DIR_NORTH || face == DIR_SOUTH {
+                    (pos.x + a, pos.y + b, pos.z)
+                } else {
+                    (pos.x, pos.y + b, pos.z + a)
+                }
+                let tc: BlockCoord = BlockCoord { dim: pos.dim, x: bx, y: by, z: bz }
+                let sid: u32 = marrow.WorldRead.get_block(pos.dim, bx, by, bz)
+                if sid != 0u32 && sid != marrow.BLOCK_UNLOADED && !is_replaceable_state(sid) && find_machine(st.machines.view_of(), tc).is_none() {
+                    let unbrk: bool = if marrow.WorldRead.block_meta(sid) is .Some(bm) {
+                        bm.block_hash == id_h("minecraft:bedrock") || bm.block_hash == id_h("minecraft:barrier") || bm.block_hash == id_h("minecraft:end_portal_frame")
+                    } else { true }
+                    if !unbrk && marrow.WorldRead.player_may_interact(pid, pos.dim, bx, by, bz) {
+                        if !consume_infinity_cost(mut d, 10_000i64, 30i32, creative, st.cfg.free_energy) {
+                            a = r + 1i32; break
+                        }
+                        if !creative {
+                            let _ = marrow.WorldWrite.drop_block_loot(pos.dim, bx, by, bz, sid, pid, slot, 0u64, 0u32, 0u32)
+                        }
+                        marrow.WorldWrite.set_block(pos.dim, bx, by, bz, 0u32)
+                        changed = true
+                    }
+                }
+            }
+            b += 1i32
+        }
+        a += 1i32
+    }
+    if changed && !creative && !st.cfg.free_energy {
+        if write_infinity_meta(held.meta_id, d) is .Some(nmid) {
+            let _ = marrow.WorldWrite.set_player_slot(pid, slot, make_stack_handle(held.item_hash, 1u32, nmid))
+        }
+    }
+    st.in_aoe_break = false
+}
+
+/// Handles Infinity Saw connected-log BFS tree felling (capped by `16 * (tier + 1)`, max 128).
+pub fn handle_infinity_saw_break(mut st: LiveState, pid: u32, slot: u16, held: IfStack, pos: BlockCoord, creative: bool) needs { marrow.WorldRead, marrow.WorldWrite } {
+    if st.in_aoe_break { return }
+    let d: IfItemData = read_item_data(held.meta_id)
+    let max_t: u8 = infinity_tier_for_power(d.energy)
+    let tier: u8 = if d.selected_tier > max_t { max_t } else { d.selected_tier }
+    let limit: u64 = clamp_i32((tier.to_i32() + 1i32) * 16i32, 16i32, 128i32).to_u64()
+    st.in_aoe_break = true
+    let q: Vec<BlockCoord> = Vec.with_capacity<BlockCoord>(limit)
+    q.push(pos)
+    let head: u64 = 0u64
+    let changed: bool = false
+    while head < q.len() && head < limit {
+        let cur: BlockCoord = q[head]
+        head += 1u64
+        let dy: i32 = 0i32
+        while dy <= 1i32 {
+            let dx: i32 = -1i32
+            while dx <= 1i32 {
+                let dz: i32 = -1i32
+                while dz <= 1i32 {
+                    if (dx != 0i32 || dy != 0i32 || dz != 0i32) && q.len() < limit {
+                        let nc: BlockCoord = BlockCoord { dim: pos.dim, x: cur.x + dx, y: cur.y + dy, z: cur.z + dz }
+                        let sid: u32 = marrow.WorldRead.get_block(nc.dim, nc.x, nc.y, nc.z)
+                        if marrow.WorldRead.block_meta(sid) is .Some(bm) {
+                            if is_vanilla_log_item(bm.block_item_hash) {
+                                if consume_infinity_cost(mut d, 10_000i64, 30i32, creative, st.cfg.free_energy) {
+                                    if !creative {
+                                        let _ = marrow.WorldWrite.drop_block_loot(nc.dim, nc.x, nc.y, nc.z, sid, pid, slot, 0u64, 0u32, 0u32)
+                                    }
+                                    marrow.WorldWrite.set_block(nc.dim, nc.x, nc.y, nc.z, 0u32)
+                                    q.push(nc)
+                                    changed = true
+                                }
+                            }
+                        }
+                    }
+                    dz += 1i32
+                }
+                dx += 1i32
+            }
+            dy += 1i32
+        }
+    }
+    if changed && !creative && !st.cfg.free_energy {
+        if write_infinity_meta(held.meta_id, d) is .Some(nmid) {
+            let _ = marrow.WorldWrite.set_player_slot(pid, slot, make_stack_handle(held.item_hash, 1u32, nmid))
+        }
+    }
+    st.in_aoe_break = false
+}
+
+/// Places an `infinity_nuke` entity at `tgt` and plays `nuke_arming` if placed while armed.
+pub fn place_infinity_nuke(mut st: LiveState, pid: u32, slot: u16, held: IfStack, tgt: BlockCoord, creative: bool) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    if st.nuke_def_id == 0xFFFF_FFFFu32 || st.nukes.len() >= 64u64 { return false }
+    if !marrow.WorldRead.player_may_interact(pid, tgt.dim, tgt.x, tgt.y, tgt.z) { return false }
+    if !is_replaceable_state(marrow.WorldRead.get_block(tgt.dim, tgt.x, tgt.y, tgt.z)) { return false }
+    let d: IfItemData = read_item_data(held.meta_id)
+    let max_t: u8 = infinity_tier_for_power(d.energy)
+    let tier: u8 = if d.selected_tier > max_t { max_t } else { d.selected_tier }
+    let rad: i32 = nuke_radius_for_tier(tier, st.cfg.nuke_max_radius)
+    let sp: marrow.Vec3d = marrow.Vec3d { x: tgt.x.to_f64() + 0.5, y: tgt.y.to_f64(), z: tgt.z.to_f64() + 0.5 }
+    let eid: ai.EntityId = marrow.WorldWrite.spawn_entity(st.nuke_def_id, tgt.dim, sp, 0.25f32, 1.5f32, 1.0f32)
+    if eid.bits == 0u64 { return false }
+    st.nukes.push(NukeNode {
+        entity_bits: eid.bits, pos: tgt, radius: rad,
+        state: 0u8, ticks: 0i32, shell_r: 0i32,
+        meta_id: held.meta_id, tier,
+    })
+    marrow.WorldWrite.play_sound(if_hash("nuke_arming"), 0u64, tgt.dim, sp, 1.0f32, 1.0f32, 0u16)
+    if !creative {
+        let _ = marrow.WorldWrite.set_player_slot(pid, slot, marrow.stack_handle_empty())
+    }
+    st.dirty = true
+    true
+}
+
+/// Returns the beheading skull item hash for `type_hash` (`0` if none).
+@budget(max_heap_allocs: 0)
+pub fn beheading_skull_for(th: u64) -> u64 {
+    if th == id_h("minecraft:wither_skeleton") { return id_h("minecraft:wither_skeleton_skull") }
+    if th == id_h("minecraft:skeleton") { return id_h("minecraft:skeleton_skull") }
+    if th == id_h("minecraft:zombie") { return id_h("minecraft:zombie_head") }
+    if th == id_h("minecraft:creeper") { return id_h("minecraft:creeper_head") }
+    if th == id_h("minecraft:piglin") { return id_h("minecraft:piglin_head") }
+    if th == id_h("minecraft:ender_dragon") { return id_h("minecraft:dragon_head") }
+    0u64
+}
+
+/// Runs periodic player-inventory (and `accessories`) ticks for `meat_feeder` and `infinity_backpack` magnet.
+pub fn tick_players(mut st: LiveState) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    if (st.server_tick % 10u64) != 0u64 { return }
+    let pids: [u32; 16] = [0u32; 16]
+    let pn: u32 = marrow.WorldRead.player_list(mut pids)
+    let mf_h: u64 = if_hash("meat_feeder")
+    let bp_h: u64 = if_hash("infinity_backpack")
+    let has_acc: bool = accessories_available()
+    let pi: u64 = 0u64
+    while pi < pn.to_u64() && pi < 16u64 {
+        let pid: u32 = pids[pi]
+        let .Some(vit) = marrow.WorldRead.player_vitals(pid) else { pi += 1u64; continue }
+        if vit.game_mode == marrow.GAME_MODE_SPECTATOR || vit.health <= 0.0f32 { pi += 1u64; continue }
+        let hungry: bool = vit.food < 20u32 || vit.saturation < 20.0f32
+        let fed: bool = false
+        let magnet_on: bool = false
+        let s: u16 = 0u16
+        while s < 36u16 {
+            let cur: IfStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, s))
+            if hungry && !fed && cur.item_hash == mf_h {
+                let d: IfItemData = read_item_data(cur.meta_id)
+                if d.fluid_mb >= 400i32 {
+                    d.fluid_mb -= 400i32
+                    if write_meat_feeder_meta(cur.meta_id, d) is .Some(nmid) {
+                        let _ = marrow.WorldWrite.set_player_slot(pid, s, make_stack_handle(mf_h, 1u32, nmid))
+                        let nf: i32 = clamp_i32(vit.food.to_i32() + 1i32, 0i32, 20i32)
+                        let ns: f32 = if vit.saturation + 1.0f32 > nf.to_f32() { nf.to_f32() } else { vit.saturation + 1.0f32 }
+                        let _ = marrow.WorldWrite.player_set_food(pid, nf, ns, 0.0f32, 3u8)
+                        fed = true
+                    }
+                }
+            } else if cur.item_hash == bp_h {
+                let d: IfItemData = read_item_data(cur.meta_id)
+                if (d.flags & IFF_MAGNET) != 0u16 { magnet_on = true }
+            }
+            s += 1u16
+        }
+        // Optional `accessories` slot support (`hat` for Meat Feeder, `back` for Infinity Backpack).
+        if has_acc && ((hungry && !fed) || !magnet_on) {
+            if marrow.WorldRead.player_uuid(pid) is .Some((uhi, ulo)) {
+                let accs: Vec<AccEntry> = accessories_get_equipped(uhi, ulo)
+                let ai_i: u64 = 0u64
+                while ai_i < accs.len() {
+                    let e: AccEntry = accs[ai_i]
+                    if hungry && !fed && e.item_hash == mf_h {
+                        let d: IfItemData = read_item_data(e.meta_id)
+                        if d.fluid_mb >= 400i32 {
+                            d.fluid_mb -= 400i32
+                            if write_meat_feeder_meta(e.meta_id, d) is .Some(nmid) {
+                                if accessories_set_slot_meta(uhi, ulo, e, nmid) {
+                                    let nf: i32 = clamp_i32(vit.food.to_i32() + 1i32, 0i32, 20i32)
+                                    let ns: f32 = if vit.saturation + 1.0f32 > nf.to_f32() { nf.to_f32() } else { vit.saturation + 1.0f32 }
+                                    let _ = marrow.WorldWrite.player_set_food(pid, nf, ns, 0.0f32, 3u8)
+                                    fed = true
+                                }
+                            }
+                        }
+                    } else if e.item_hash == bp_h {
+                        let d: IfItemData = read_item_data(e.meta_id)
+                        if (d.flags & IFF_MAGNET) != 0u16 { magnet_on = true }
+                    }
+                    ai_i += 1u64
+                }
+            }
+        }
+        // Infinity Backpack magnet: gently pulls nearby ItemEntities toward player (pickup-delay check awaits GAP-ART-08).
+        if magnet_on {
+            let dim: i32 = marrow.WorldRead.player_dim(pid)
+            let pp: marrow.Vec3d = marrow.WorldRead.player_pos(pid)
+            let eids: [ai.EntityId; 32] = [ai.EntityId { bits: 0u64 }; 32]
+            let n: u32 = marrow.WorldRead.entity_query_box(
+                dim,
+                marrow.Vec3d { x: pp.x - 6.0, y: pp.y - 3.0, z: pp.z - 6.0 },
+                marrow.Vec3d { x: pp.x + 6.0, y: pp.y + 3.0, z: pp.z + 6.0 },
+                mut eids,
+            )
+            let k: u64 = 0u64
+            while k < n.to_u64() && k < 32u64 {
+                let is_ie: bool = if marrow.WorldRead.entity_get(eids[k]) is .Some(ei0) { ei0.type_hash == id_h("minecraft:item") } else { false }
+                if is_ie && !marrow.stack_handle_is_empty(marrow.WorldRead.entity_item(eids[k], 0u8)) {
+                    if marrow.WorldRead.entity_get(eids[k]) is .Some(ei) {
+                        let dx: f64 = pp.x - ei.pos.x
+                        let dy: f64 = pp.y + 0.5 - ei.pos.y
+                        let dz: f64 = pp.z - ei.pos.z
+                        let _ = marrow.WorldWrite.entity_set_velocity(eids[k], (dx * 0.18).to_f32(), (dy * 0.18).to_f32(), (dz * 0.18).to_f32())
+                    }
+                }
+                k += 1u64
+            }
+        }
+        pi += 1u64
+    }
+}

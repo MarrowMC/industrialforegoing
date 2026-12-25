@@ -1,0 +1,20 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "b": "minecraft:piston",
+    "f": "#c:gears/diamond",
+    "g": "#c:gears/gold",
+    "m": "#industrialforegoing:machine_frame/simple",
+    "p": "#c:plastics",
+    "r": "minecraft:redstone"
+  },
+  "pattern": [
+    "pfp",
+    "bmb",
+    "grg"
+  ],
+  "result": {
+    "id": "industrialforegoing:laser_drill"
+  }
+}

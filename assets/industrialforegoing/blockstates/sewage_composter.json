@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "facing=east": {
+      "model": "industrialforegoing:block/sewage_composter",
+      "y": 90
+    },
+    "facing=north": {
+      "model": "industrialforegoing:block/sewage_composter"
+    },
+    "facing=south": {
+      "model": "industrialforegoing:block/sewage_composter",
+      "y": 180
+    },
+    "facing=west": {
+      "model": "industrialforegoing:block/sewage_composter",
+      "y": 270
+    }
+  }
+}

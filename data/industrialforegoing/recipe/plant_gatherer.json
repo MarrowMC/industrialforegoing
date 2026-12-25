@@ -1,0 +1,20 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "A": "minecraft:iron_axe",
+    "G": "#c:gears/gold",
+    "H": "minecraft:iron_hoe",
+    "M": "#industrialforegoing:machine_frame/pity",
+    "P": "#c:plastics",
+    "R": "minecraft:redstone"
+  },
+  "pattern": [
+    "PHP",
+    "AMA",
+    "GRG"
+  ],
+  "result": {
+    "id": "industrialforegoing:plant_gatherer"
+  }
+}

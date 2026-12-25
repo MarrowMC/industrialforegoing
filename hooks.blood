@@ -1,0 +1,1292 @@
+namespace industrialforegoing
+
+// All Marrow lifecycle, world, entity, item, combat, network, and UI hooks for
+// Industrial Foregoing (26.1.2-3.7.5). All inventory/GUI mutations are strictly
+// server-authoritative and validated against reach, dimension, and session state.
+
+priv fn claim_state() -> Option<marrow.StateLease<StateAnchor>> needs { marrow.Core } {
+    marrow.state_claim<StateAnchor>(|| new_state_anchor())
+}
+
+priv fn player_state_flags(pid: u32) -> (bool, bool, bool) needs { marrow.WorldRead } {
+    let .Some(v) = marrow.WorldRead.player_vitals(pid) else { return (false, false, false) }
+    let alive: bool = v.health > 0.0f32 && v.game_mode != marrow.GAME_MODE_SPECTATOR
+    let creative: bool = v.game_mode == marrow.GAME_MODE_CREATIVE
+    let sneak: bool = if marrow.WorldRead.entity_get(ai.EntityId { bits: pid.to_u64() }) is .Some(ei) {
+        (ei.flags & marrow.ENTITY_FLAG_SNEAKING) != 0u32
+    } else { false }
+    (alive, creative, sneak)
+}
+
+priv fn hand_slot(pid: u32, hand: u8) -> u16 needs { marrow.WorldRead } {
+    if hand == 1u8 { return 40u16 }
+    marrow.WorldRead.player_selected_slot(pid.to_u64()).to_u16()
+}
+
+/// Closes `player_id`'s active GUI session, refunding any carried stack (preserving `meta_id`).
+pub fn close_session_server(mut st: LiveState, player_id: u32, notify_client: bool) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
+    if find_session(st.sessions.view_of(), player_id) is .Some(si) {
+        let carried: IfStack = st.sessions[si].carried
+        let last: u64 = st.sessions.len() - 1u64
+        if (try st.sessions.pop()) is .Ok { value: popped } {
+            if si < last { st.sessions[si] = popped }
+        }
+        if !stack_is_empty(carried) { give_or_drop(player_id, carried) }
+        if notify_client {
+            let _ = marrow.WorldWrite.close_screen(player_id)
+            let pkt: [u8; 1] = [S2C_CLOSE_SCREEN]
+            let _ = marrow.Net.send_player(player_id, st.net_s2c, pkt)
+        }
+    }
+}
+
+priv fn close_sessions_at_pos(mut st: LiveState, pos: BlockCoord) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
+    let i: u64 = 0u64
+    while i < st.sessions.len() {
+        let s: OpenSession = st.sessions[i]
+        if (s.screen_id == SCR_MACHINE || s.screen_id == SCR_CONVEYOR || s.screen_id == SCR_TRANSPORTER || (s.screen_id == SCR_BACKPACK && s.item_slot == 0xFFFFu16 && s.item_hash == 0u64)) && s.pos == pos {
+            close_session_server(mut st, s.player_id, true)
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+/// Opens a server-authoritative GUI session for `pid` and notifies the client.
+pub fn open_session_server(mut st: LiveState, pid: u32, sid: u16, pos: BlockCoord, face: u8, item_slot: u16, item_hash: u64, bp_id: u64) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
+    close_session_server(mut st, pid, false)
+    st.sessions.push(OpenSession {
+        player_id: pid, screen_id: sid, pos, face, item_slot, item_hash,
+        backpack_id: bp_id, carried: stack_empty(),
+    })
+    let _ = marrow.WorldWrite.open_screen(pid, sid, pos.dim, pos.x, pos.y, pos.z)
+    let pkt: [u8; 38] = enc_s2c_open_screen(sid, pos, face, item_slot, item_hash, bp_id)
+    let _ = marrow.Net.send_player(pid, st.net_s2c, pkt)
+}
+
+priv fn validate_session(st: LiveState, pid: u32, want_sid: u16) -> Option<u64> needs { marrow.WorldRead } {
+    let .Some(si) = find_session(st.sessions.view_of(), pid) else { return .None }
+    let s: OpenSession = st.sessions[si]
+    if s.screen_id != want_sid { return .None }
+    let (alive, _, _) = player_state_flags(pid)
+    if !alive { return .None }
+    if want_sid == SCR_MACHINE || want_sid == SCR_CONVEYOR || want_sid == SCR_TRANSPORTER || (want_sid == SCR_BACKPACK && s.item_slot == 0xFFFFu16 && s.item_hash == 0u64) {
+        if marrow.WorldRead.player_dim(pid) != s.pos.dim { return .None }
+        let pp: marrow.Vec3d = marrow.WorldRead.player_pos(pid)
+        let dx: f64 = pp.x - (s.pos.x.to_f64() + 0.5)
+        let dy: f64 = pp.y - (s.pos.y.to_f64() + 0.5)
+        let dz: f64 = pp.z - (s.pos.z.to_f64() + 0.5)
+        if dx * dx + dy * dy + dz * dz > GUI_REACH_SQ { return .None }
+        if find_machine(st.machines.view_of(), s.pos).is_none() { return .None }
+    } else if s.item_slot < 36u16 {
+        let cur: IfStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, s.item_slot))
+        if cur.item_hash != s.item_hash { return .None }
+    }
+    .Some(si)
+}
+
+/// Applies a conserving LMB/RMB slot transfer between `slot_s` (with `slot_cap` and `can_put`) and `carried` (with `carry_cap`).
+@budget(max_heap_allocs: 0)
+pub fn apply_slot_click_pair(slot_s: IfStack, carried: IfStack, action: u8, slot_cap: i32, carry_cap: i32, can_put: bool) -> (IfStack, IfStack) {
+    if action == 0u8 {
+        // Left-click
+        if stack_is_empty(carried) {
+            if stack_is_empty(slot_s) { return (slot_s, carried) }
+            let take: i32 = if slot_s.count > carry_cap { carry_cap } else { slot_s.count }
+            return (stack_new(slot_s.item_hash, slot_s.count - take, slot_s.meta_id), stack_new(slot_s.item_hash, take, slot_s.meta_id))
+        }
+        if !can_put {
+            // Output-only slot: allow picking up matching stack onto cursor.
+            if stack_same(slot_s, carried) && carried.count < carry_cap {
+                let space: i32 = carry_cap - carried.count
+                let take: i32 = if slot_s.count < space { slot_s.count } else { space }
+                return (stack_new(slot_s.item_hash, slot_s.count - take, slot_s.meta_id), stack_new(carried.item_hash, carried.count + take, carried.meta_id))
+            }
+            return (slot_s, carried)
+        }
+        if stack_is_empty(slot_s) {
+            let put: i32 = if carried.count > slot_cap { slot_cap } else { carried.count }
+            return (stack_new(carried.item_hash, put, carried.meta_id), stack_new(carried.item_hash, carried.count - put, carried.meta_id))
+        }
+        if stack_same(slot_s, carried) {
+            let space: i32 = slot_cap - slot_s.count
+            if space <= 0i32 { return (slot_s, carried) }
+            let put: i32 = if carried.count < space { carried.count } else { space }
+            return (stack_new(slot_s.item_hash, slot_s.count + put, slot_s.meta_id), stack_new(carried.item_hash, carried.count - put, carried.meta_id))
+        }
+        if carried.count <= slot_cap && slot_s.count <= carry_cap {
+            return (carried, slot_s)
+        }
+        return (slot_s, carried)
+    }
+    if action == 1u8 {
+        // Right-click
+        if stack_is_empty(carried) {
+            if stack_is_empty(slot_s) { return (slot_s, carried) }
+            let avail: i32 = if slot_s.count > carry_cap { carry_cap } else { slot_s.count }
+            let take: i32 = (avail + 1i32) / 2i32
+            return (stack_new(slot_s.item_hash, slot_s.count - take, slot_s.meta_id), stack_new(slot_s.item_hash, take, slot_s.meta_id))
+        }
+        if !can_put { return (slot_s, carried) }
+        if stack_is_empty(slot_s) && slot_cap >= 1i32 {
+            return (stack_new(carried.item_hash, 1i32, carried.meta_id), stack_new(carried.item_hash, carried.count - 1i32, carried.meta_id))
+        }
+        if stack_same(slot_s, carried) && slot_s.count < slot_cap {
+            return (stack_new(slot_s.item_hash, slot_s.count + 1i32, slot_s.meta_id), stack_new(carried.item_hash, carried.count - 1i32, carried.meta_id))
+        }
+        return (slot_s, carried)
+    }
+    (slot_s, carried)
+}
+
+priv fn open_backpack_from_slot(mut st: LiveState, pid: u32, slot: u16, held: IfStack) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
+    let d: IfItemData = read_item_data(held.meta_id)
+    let tier: u8 = infinity_tier_for_power(d.energy)
+    let (bpid, bi) = ensure_backpack(mut st, d.backpack_id, tier)
+    if d.backpack_id != bpid {
+        d.backpack_id = bpid
+        if write_infinity_meta(held.meta_id, d) is .Some(nmid) {
+            let _ = marrow.WorldWrite.set_player_slot(pid, slot, make_stack_handle(held.item_hash, 1u32, nmid))
+        }
+    }
+    st.backpacks[bi].magnet = (d.flags & IFF_MAGNET) != 0u16
+    st.backpacks[bi].pickup_mode = d.sub_a % 3u8
+    let zc: BlockCoord = BlockCoord { dim: marrow.WorldRead.player_dim(pid), x: 0i32, y: 0i32, z: 0i32 }
+    open_session_server(mut st, pid, SCR_BACKPACK, zc, 0u8, slot, held.item_hash, bpid)
+}
+
+/// Validates and executes one `NetC2s` packet from `pid`.
+pub fn handle_c2s_packet(mut st: LiveState, pid: u32, raw: [u8]) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Net } {
+    if raw.is_empty() || pid == 0u32 { return }
+    let op: u8 = raw[0u64]
+    if op == C2S_CLOSE_SCREEN {
+        if raw.len() == 1u64 { close_session_server(mut st, pid, true) }
+        return
+    }
+    if op == C2S_HOTKEY {
+        if raw.len() != 2u64 || raw[1u64] != 0u8 { return }
+        let (alive, _, _) = player_state_flags(pid)
+        if !alive { return }
+        let bp_h: u64 = if_hash("infinity_backpack")
+        let s: u16 = 0u16
+        while s < 36u16 {
+            let cur: IfStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, s))
+            if cur.item_hash == bp_h { open_backpack_from_slot(mut st, pid, s, cur); return }
+            s += 1u16
+        }
+        if accessories_available() {
+            if marrow.WorldRead.player_uuid(pid) is .Some((uhi, ulo)) {
+                let accs: Vec<AccEntry> = accessories_get_equipped(uhi, ulo)
+                let i: u64 = 0u64
+                while i < accs.len() {
+                    if accs[i].item_hash == bp_h {
+                        let d: IfItemData = read_item_data(accs[i].meta_id)
+                        let (bpid, _) = ensure_backpack(mut st, d.backpack_id, infinity_tier_for_power(d.energy))
+                        if d.backpack_id != bpid {
+                            d.backpack_id = bpid
+                            if write_infinity_meta(accs[i].meta_id, d) is .Some(nmid) {
+                                let _ = accessories_set_slot_meta(uhi, ulo, accs[i], nmid)
+                            }
+                        }
+                        let zc: BlockCoord = BlockCoord { dim: marrow.WorldRead.player_dim(pid), x: 0i32, y: 0i32, z: 0i32 }
+                        open_session_server(mut st, pid, SCR_BACKPACK, zc, 0u8, 0xFFFFu16, bp_h, bpid)
+                        return
+                    }
+                    i += 1u64
+                }
+            }
+        }
+        return
+    }
+    if op == C2S_BUTTON {
+        if raw.len() != 9u64 { return }
+        let sid: u16 = wire.get_u16_le(raw, 1u64)
+        let btn: u16 = wire.get_u16_le(raw, 3u64)
+        let val: i32 = pkt_get_i32(raw, 5u64)
+        let .Some(si) = validate_session(st, pid, sid) else { return }
+        let sess: OpenSession = st.sessions[si]
+        let (_, creative, _) = player_state_flags(pid)
+        if sid == SCR_MACHINE {
+            let .Some(mi) = find_machine(st.machines.view_of(), sess.pos) else { return }
+            let k: u8 = st.machines[mi].kind
+            if btn == BTN_RS_MODE {
+                st.machines[mi].rs_mode = (st.machines[mi].rs_mode + 1u8) & 3u8
+            } else if btn == BTN_SHOW_AREA {
+                st.machines[mi].show_area = !st.machines[mi].show_area
+            } else if btn == BTN_SHOW_PARTICLES {
+                st.machines[mi].show_particles = !st.machines[mi].show_particles
+            } else if btn == BTN_LOCK {
+                let nl: bool = !st.machines[mi].locked
+                st.machines[mi].locked = nl
+                let i: u64 = 0u64
+                while i < 9u64 {
+                    st.machines[mi].lock_hashes[i] = if nl { st.machines[mi].slots[i].item_hash } else { 0u64 }
+                    i += 1u64
+                }
+            } else if btn == BTN_SIDE_IO {
+                let grp: i32 = (val >> 8i32) & 3i32
+                let fc: i32 = val & 0xFFi32
+                if fc >= 0i32 && fc < 6i32 {
+                    let fi: u64 = fc.to_u64()
+                    if grp == 0i32 { st.machines[mi].side_io.item_in[fi] = (st.machines[mi].side_io.item_in[fi] + 1u8) & 3u8 }
+                    else if grp == 1i32 { st.machines[mi].side_io.item_out[fi] = (st.machines[mi].side_io.item_out[fi] + 1u8) & 3u8 }
+                    else if grp == 2i32 { st.machines[mi].side_io.fluid_in[fi] = (st.machines[mi].side_io.fluid_in[fi] + 1u8) & 3u8 }
+                    else { st.machines[mi].side_io.fluid_out[fi] = (st.machines[mi].side_io.fluid_out[fi] + 1u8) & 3u8 }
+                }
+            } else if btn == BTN_MODE_A {
+                if k == MK_DYE_MIXER {
+                    let nv: i32 = (st.machines[mi].mode_a.to_i32() + (if val < 0i32 { 15i32 } else { 1i32 })) % 16i32
+                    st.machines[mi].mode_a = nv.to_u8()
+                } else if k == MK_STONEWORK_FACTORY {
+                    st.machines[mi].mode_a = (st.machines[mi].mode_a + 1u8) % 5u8
+                } else if k == MK_FERMENTATION_STATION {
+                    st.machines[mi].mode_a = (st.machines[mi].mode_a + 1u8) & 3u8
+                } else {
+                    st.machines[mi].mode_a = if st.machines[mi].mode_a == 0u8 { 1u8 } else { 0u8 }
+                }
+            } else if btn == BTN_MODE_B {
+                if k == MK_STONEWORK_FACTORY { st.machines[mi].mode_b = (st.machines[mi].mode_b + 1u8) % 5u8 }
+                else if k == MK_FERMENTATION_STATION { st.machines[mi].mode_b = (st.machines[mi].mode_b + 1u8) % 3u8 }
+            } else if btn == BTN_MODE_C && k == MK_STONEWORK_FACTORY {
+                st.machines[mi].mode_c = (st.machines[mi].mode_c + 1u8) % 5u8
+            } else if btn == BTN_MODE_D && k == MK_STONEWORK_FACTORY {
+                st.machines[mi].mode_d = (st.machines[mi].mode_d + 1u8) % 5u8
+            } else if btn == BTN_MODE_E && k == MK_STONEWORK_FACTORY {
+                st.machines[mi].mode_e = (st.machines[mi].mode_e + 1u8) % 6u8
+            } else if btn == BTN_AUX_DELTA {
+                if k == MK_ORE_LASER_BASE || k == MK_FLUID_LASER_BASE {
+                    st.machines[mi].aux_i32 = clamp_i32(st.machines[mi].aux_i32 + clamp_i32(val, -64i32, 64i32), -64i32, 319i32)
+                } else if k == MK_ENCHANT_FACTORY {
+                    st.machines[mi].aux_i32 = clamp_i32(st.machines[mi].aux_i32 + clamp_i32(val, -10i32, 10i32), 1i32, 100i32)
+                }
+            } else if btn == BTN_TANK_CLICK && val >= 0i32 && val <= 2i32 {
+                if bucket_interact_machine(mut st.machines[mi], sess.carried, val.to_u8(), creative) is .Some((nc, extra)) {
+                    st.sessions[si].carried = nc
+                    if !stack_is_empty(extra) { give_or_drop(pid, extra) }
+                }
+            }
+            st.dirty = true
+        } else if sid == SCR_CONVEYOR || sid == SCR_TRANSPORTER {
+            let .Some(mi) = find_machine(st.machines.view_of(), sess.pos) else { return }
+            if btn == BTN_SELECT_FACE && val >= 0i32 && val < 6i32 {
+                st.sessions[si].face = val.to_u8(); return
+            }
+            let fi: u64 = (if sess.face < 6u8 { sess.face } else { 0u8 }).to_u64()
+            if st.machines[mi].faces[fi].kind == 0u8 { return }
+            if btn == BTN_FILTER_WL {
+                st.machines[mi].faces[fi].filter.whitelist = !st.machines[mi].faces[fi].filter.whitelist
+            } else if btn == BTN_FACE_ACTION && sid == SCR_TRANSPORTER {
+                st.machines[mi].faces[fi].action = if st.machines[mi].faces[fi].action == TRA_EXTRACT { TRA_INSERT } else { TRA_EXTRACT }
+            } else if btn == BTN_FACE_PARAM {
+                st.machines[mi].faces[fi].param = clamp_i32(st.machines[mi].faces[fi].param + clamp_i32(val, -1i32, 1i32), 1i32, 64i32)
+            } else if btn == BTN_REMOVE_FACE {
+                let ak: u8 = st.machines[mi].faces[fi].kind
+                let ih: u64 = if sid == SCR_CONVEYOR { conveyor_upgrade_item(ak) } else { transporter_type_item(ak) }
+                st.machines[mi].faces[fi] = face_attach_empty()
+                if ih != 0u64 && !creative { give_or_drop(pid, stack_new(ih, 1i32, 0u32)) }
+            }
+            st.dirty = true
+        } else if sid == SCR_INFINITY_TOOL && sess.item_slot < 36u16 {
+            let held: IfStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, sess.item_slot))
+            if !is_infinity_item(held.item_hash) { return }
+            let d: IfItemData = read_item_data(held.meta_id)
+            let unlocked: u8 = infinity_tier_for_power(d.energy)
+            if btn == BTN_INF_TIER {
+                let nt: i32 = clamp_i32(d.selected_tier.to_i32() + clamp_i32(val, -1i32, 1i32), 0i32, unlocked.to_i32())
+                d.selected_tier = nt.to_u8()
+            } else if btn == BTN_INF_CHARGE {
+                d.flags = d.flags ^ IFF_NO_CHARGE
+            } else if btn == BTN_INF_SPECIAL && unlocked >= 4u8 {
+                d.flags = d.flags ^ IFF_CHANNELING
+            } else if btn == BTN_INF_SUB_A {
+                if held.item_hash == if_hash("infinity_launcher") { d.sub_a = (d.sub_a + 1u8) % 3u8 }
+                else if held.item_hash == if_hash("infinity_trident") { d.sub_a = (d.sub_a + 1u8) % (unlocked + 1u8) }
+                else { d.sub_a = clamp_i32(d.sub_a.to_i32() + clamp_i32(val, -1i32, 1i32), 0i32, unlocked.to_i32()).to_u8() }
+            } else if btn == BTN_INF_SUB_B && held.item_hash == if_hash("infinity_trident") {
+                d.sub_b = (d.sub_b + 1u8) % (unlocked + 1u8)
+            } else if btn == BTN_TANK_CLICK && sess.carried.item_hash == if_hash("biofuel_bucket") && d.fluid_mb + 1000i32 <= INFINITY_FUEL_CAP {
+                d.fluid_mb += 1000i32
+                if !creative { st.sessions[si].carried = stack_new(id_h("minecraft:bucket"), 1i32, 0u32) }
+            }
+            if write_infinity_meta(held.meta_id, d) is .Some(nmid) {
+                let _ = marrow.WorldWrite.set_player_slot(pid, sess.item_slot, make_stack_handle(held.item_hash, 1u32, nmid))
+            }
+        } else if sid == SCR_BACKPACK {
+            let .Some(bi) = find_backpack(st.backpacks.view_of(), sess.backpack_id) else { return }
+            if btn == BTN_BP_MAGNET { st.backpacks[bi].magnet = !st.backpacks[bi].magnet }
+            else if btn == BTN_BP_PICKUP { st.backpacks[bi].pickup_mode = (st.backpacks[bi].pickup_mode + 1u8) % 3u8 }
+            if sess.item_slot < 36u16 {
+                let held: IfStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, sess.item_slot))
+                if held.item_hash == if_hash("infinity_backpack") {
+                    let d: IfItemData = read_item_data(held.meta_id)
+                    d.flags = if st.backpacks[bi].magnet { d.flags | IFF_MAGNET } else { d.flags & (0xFFFFu16 ^ IFF_MAGNET) }
+                    d.sub_a = st.backpacks[bi].pickup_mode
+                    if write_infinity_meta(held.meta_id, d) is .Some(nmid) {
+                        let _ = marrow.WorldWrite.set_player_slot(pid, sess.item_slot, make_stack_handle(held.item_hash, 1u32, nmid))
+                    }
+                }
+            }
+            st.dirty = true
+        }
+        return
+    }
+    if op == C2S_SLOT_CLICK {
+        if raw.len() != 8u64 { return }
+        let sid: u16 = wire.get_u16_le(raw, 1u64)
+        let zone: u8 = raw[3u64]
+        let slot: u16 = wire.get_u16_le(raw, 4u64)
+        let act: u8 = raw[6u64]
+        let arg: u8 = raw[7u64]
+        let .Some(si) = validate_session(st, pid, sid) else { return }
+        let sess: OpenSession = st.sessions[si]
+        let carried: IfStack = sess.carried
+
+        // Zone 3: ghost filter (never consumes or duplicates carried items!)
+        if zone == 3u8 && (sid == SCR_CONVEYOR || sid == SCR_TRANSPORTER) && slot < 8u16 {
+            let .Some(mi) = find_machine(st.machines.view_of(), sess.pos) else { return }
+            let fi: u64 = (if sess.face < 6u8 { sess.face } else { 0u8 }).to_u64()
+            let fh: u64 = if stack_is_empty(carried) { 0u64 } else {
+                let bf: u64 = fluid_for_bucket(carried.item_hash)
+                if sid == SCR_TRANSPORTER && st.machines[mi].faces[fi].kind == TR_FLUID && bf != 0u64 { bf } else { carried.item_hash }
+            }
+            st.machines[mi].faces[fi].filter.entries[slot.to_u64()] = fh
+            st.dirty = true
+            return
+        }
+
+        // Zone 1: player inventory (0..35)
+        if zone == 1u8 {
+            if slot >= 36u16 || slot == sess.item_slot { return }
+            let cur: IfStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, slot))
+            if act == 2u8 && !stack_is_empty(cur) {
+                // Shift-click player -> container
+                let moved: i32 = if sid == SCR_MACHINE {
+                    if find_machine(st.machines.view_of(), sess.pos) is .Some(mi) {
+                        // Try addon slot first if holding an addon.
+                        let (ak, _) = addon_info(cur.item_hash)
+                        if ak != 0u8 {
+                            let am: i32 = 0i32
+                            let ai: u64 = 0u64
+                            while ai < MAX_ADDONS {
+                                if stack_is_empty(st.machines[mi].addons[ai]) && addon_slot_accepts(st.machines[mi], ai, cur.item_hash) {
+                                    st.machines[mi].addons[ai] = stack_new(cur.item_hash, 1i32, cur.meta_id)
+                                    am = 1i32; st.dirty = true; break
+                                }
+                                ai += 1u64
+                            }
+                            if am > 0i32 { am } else { if_item_insert(mut st, mi, FACE_NONE, marrow.PORT_IO_SLOT_ANY, cur, false) }
+                        } else {
+                            if_item_insert(mut st, mi, FACE_NONE, marrow.PORT_IO_SLOT_ANY, cur, false)
+                        }
+                    } else { 0i32 }
+                } else if sid == SCR_BACKPACK {
+                    if find_backpack(st.backpacks.view_of(), sess.backpack_id) is .Some(bi) {
+                        let m: i32 = backpack_insert(mut st.backpacks[bi], cur, false)
+                        if m > 0i32 { st.dirty = true }
+                        m
+                    } else { 0i32 }
+                } else { 0i32 }
+                if moved > 0i32 {
+                    let rem: IfStack = stack_new(cur.item_hash, cur.count - moved, cur.meta_id)
+                    let _ = marrow.WorldWrite.set_player_slot(pid, slot, make_stack_handle(rem.item_hash, rem.count.to_u32(), rem.meta_id))
+                }
+                return
+            }
+            if act == 3u8 && arg < 9u8 && arg.to_u16() != sess.item_slot && arg.to_u16() != slot {
+                let hb: IfStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, arg.to_u16()))
+                let _ = marrow.WorldWrite.set_player_slot(pid, slot, make_stack_handle(hb.item_hash, hb.count.to_u32(), hb.meta_id))
+                let _ = marrow.WorldWrite.set_player_slot(pid, arg.to_u16(), make_stack_handle(cur.item_hash, cur.count.to_u32(), cur.meta_id))
+                return
+            }
+            if act == 4u8 && !stack_is_empty(cur) {
+                let dc: i32 = if arg != 0u8 { cur.count } else { 1i32 }
+                let rem: IfStack = stack_new(cur.item_hash, cur.count - dc, cur.meta_id)
+                let _ = marrow.WorldWrite.set_player_slot(pid, slot, make_stack_handle(rem.item_hash, rem.count.to_u32(), rem.meta_id))
+                drop_stack_at(marrow.WorldRead.player_dim(pid), marrow.WorldRead.player_pos(pid), stack_new(cur.item_hash, dc, cur.meta_id))
+                return
+            }
+            if act <= 1u8 {
+                let ref_s: IfStack = if !stack_is_empty(carried) { carried } else { cur }
+                let ms: i32 = item_max_stack(ref_s.item_hash, ref_s.meta_id)
+                let cms: i32 = if !stack_is_empty(cur) { item_max_stack(cur.item_hash, cur.meta_id) } else { ms }
+                let (ns, nc) = apply_slot_click_pair(cur, carried, act, ms, cms, true)
+                let _ = marrow.WorldWrite.set_player_slot(pid, slot, make_stack_handle(ns.item_hash, ns.count.to_u32(), ns.meta_id))
+                st.sessions[si].carried = nc
+            }
+            return
+        }
+
+        // Zone 2: machine addon slots (0..2, max 1 per slot)
+        if zone == 2u8 && sid == SCR_MACHINE && slot < 3u16 {
+            let .Some(mi) = find_machine(st.machines.view_of(), sess.pos) else { return }
+            let cur: IfStack = st.machines[mi].addons[slot.to_u64()]
+            if act == 2u8 && !stack_is_empty(cur) {
+                st.machines[mi].addons[slot.to_u64()] = stack_empty()
+                give_or_drop(pid, cur)
+                st.dirty = true
+                return
+            }
+            if act <= 1u8 {
+                let can: bool = stack_is_empty(carried) || addon_slot_accepts(st.machines[mi], slot.to_u64(), carried.item_hash)
+                let cms: i32 = if !stack_is_empty(cur) { item_max_stack(cur.item_hash, cur.meta_id) } else { 16i32 }
+                let (ns, nc) = apply_slot_click_pair(cur, carried, act, 1i32, cms, can)
+                st.machines[mi].addons[slot.to_u64()] = ns
+                st.sessions[si].carried = nc
+                st.dirty = true
+            }
+            return
+        }
+
+        // Zone 0: machine slots or Infinity Backpack bulk slots
+        if zone == 0u8 && sid == SCR_MACHINE {
+            let .Some(mi) = find_machine(st.machines.view_of(), sess.pos) else { return }
+            let sp: MachineSpec = machine_spec(st.machines[mi].kind)
+            let tot: u16 = (sp.in_slots + sp.out_slots).to_u16()
+            if slot >= tot || slot.to_u64() >= MAX_SLOTS { return }
+            let cur: IfStack = st.machines[mi].slots[slot.to_u64()]
+            if act == 2u8 && !stack_is_empty(cur) {
+                st.machines[mi].slots[slot.to_u64()] = stack_empty()
+                give_or_drop(pid, cur)
+                st.dirty = true
+                return
+            }
+            if act <= 1u8 {
+                let can: bool = !stack_is_empty(carried) && slot_accepts_item(st.machines[mi], slot.to_u64(), carried.item_hash)
+                let sms: i32 = if !stack_is_empty(carried) { item_max_stack(carried.item_hash, carried.meta_id) } else { 64i32 }
+                let cms: i32 = if !stack_is_empty(cur) { item_max_stack(cur.item_hash, cur.meta_id) } else { sms }
+                let (ns, nc) = apply_slot_click_pair(cur, carried, act, sms, cms, can)
+                st.machines[mi].slots[slot.to_u64()] = ns
+                st.sessions[si].carried = nc
+                st.dirty = true
+            }
+            return
+        }
+        if zone == 0u8 && sid == SCR_BACKPACK && slot < 32u16 {
+            let .Some(bi) = find_backpack(st.backpacks.view_of(), sess.backpack_id) else { return }
+            let cur: IfStack = st.backpacks[bi].slots[slot.to_u64()]
+            let cap: i32 = backpack_slot_cap(st.backpacks[bi].tier)
+            if act == 2u8 && !stack_is_empty(cur) {
+                let ms: i32 = item_max_stack(cur.item_hash, cur.meta_id)
+                let take: i32 = if cur.count > ms { ms } else { cur.count }
+                st.backpacks[bi].slots[slot.to_u64()] = stack_new(cur.item_hash, cur.count - take, cur.meta_id)
+                give_or_drop(pid, stack_new(cur.item_hash, take, cur.meta_id))
+                st.dirty = true
+                return
+            }
+            if act <= 1u8 {
+                let can: bool = !stack_is_empty(carried) && carried.item_hash != if_hash("infinity_backpack")
+                let cms: i32 = if !stack_is_empty(cur) { item_max_stack(cur.item_hash, cur.meta_id) } else { 64i32 }
+                let (ns, nc) = apply_slot_click_pair(cur, carried, act, cap, cms, can)
+                st.backpacks[bi].slots[slot.to_u64()] = ns
+                st.sessions[si].carried = nc
+                st.dirty = true
+            }
+        }
+    }
+}
+
+/// Initializes runtime state, loads `.bcfg`, and resolves `infinity_nuke` entity `def_id`.
+pub fn on_init() needs { marrow.Core, marrow.Save, marrow.Data } {
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<StateAnchor>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    sl[0u64].cfg = config_load()
+    let seed: u64 = marrow.Core.rng_seed()
+    if seed != 0u64 { sl[0u64].rng = seed ^ 0x1F26_0375u64 }
+    if marrow.Data.find_def_id(4u8, if_hash("infinity_nuke")) is .Some(did) {
+        sl[0u64].nuke_def_id = did
+    }
+    sl[0u64].initialized = true
+}
+
+/// Refunds open GUI sessions, unregisters `PortBus`, and clears transient state.
+pub fn on_shutdown() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
+    if marrow.state_try_claim<StateAnchor>() is .Ready { lease } {
+        let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+        while !sl[0u64].sessions.is_empty() {
+            let pid: u32 = sl[0u64].sessions[0u64].player_id
+            close_session_server(mut sl[0u64], pid, false)
+        }
+        portbus_unregister_all(mut sl[0u64])
+        clear_transient_state(mut sl[0u64])
+        marrow.state_release<StateAnchor>(move lease)
+    }
+}
+
+/// Reloads `.bcfg` configuration.
+pub fn on_config_reload() needs { marrow.Core, marrow.Save } {
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<StateAnchor>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    sl[0u64].cfg = config_load()
+}
+
+/// Server tick: simulates all machines, conveyors, transporters, nukes, and player items.
+pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<StateAnchor>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    tick_all_machines(mut sl[0u64])
+    tick_players(mut sl[0u64])
+    if sl[0u64].dirty && (sl[0u64].server_tick % 40u64) == 0u64 {
+        marrow.Save.mark_dirty()
+    }
+}
+
+/// Client tick: advances animation clock, ages flying transporter items, opens deferred config, and checks backpack hotkey.
+pub fn on_client_tick() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Net } {
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<StateAnchor>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    sl[0u64].ui.anim_tick += 1u64
+    if sl[0u64].ui.pending_open_config > 0u8 {
+        sl[0u64].ui.pending_open_config -= 1u8
+        if sl[0u64].ui.pending_open_config == 0u8 {
+            if marrow.Ui.open_local_screen_ex(SCR_CONFIG, marrow.SCREEN_FLAG_ALLOW_OVER_MENU | marrow.SCREEN_FLAG_PAUSE) {
+                sl[0u64].ui.config_open = true
+            }
+        }
+    }
+    let i: u64 = 0u64
+    while i < sl[0u64].flying.len() {
+        sl[0u64].flying[i].age += 1u8
+        if sl[0u64].flying[i].age >= sl[0u64].flying[i].life {
+            let last: u64 = sl[0u64].flying.len() - 1u64
+            if (try sl[0u64].flying.pop()) is .Ok { value: p } {
+                if i < last { sl[0u64].flying[i] = p }
+            }
+        } else {
+            i += 1u64
+        }
+    }
+    if !marrow.Ui.gui_screen_open() && marrow.Input.keybind_just_pressed(sl[0u64].kb_backpack) {
+        let pkt: [u8; 2] = [C2S_HOTKEY, 0u8]
+        let _ = marrow.Net.send_server(sl[0u64].net_chan, pkt)
+    }
+}
+
+/// Handles `ESC` and `E` closing active Industrial Foregoing screens.
+pub fn on_input() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Net } {
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<StateAnchor>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    if marrow.Input.key_just_pressed(marrow.KEY_ESCAPE) {
+        if sl[0u64].ui.config_open {
+            sl[0u64].ui.config_open = false
+            let _ = marrow.Ui.close_local_screen()
+        } else if sl[0u64].ui.screen_id != SCR_NONE {
+            let pkt: [u8; 1] = [C2S_CLOSE_SCREEN]
+            let _ = marrow.Net.send_server(sl[0u64].net_chan, pkt)
+            sl[0u64].ui.screen_id = SCR_NONE
+            sl[0u64].ui.io_panel_open = false
+        }
+    } else if sl[0u64].ui.screen_id != SCR_NONE && marrow.Input.key_just_pressed(marrow.KEY_E) {
+        let pkt: [u8; 1] = [C2S_CLOSE_SCREEN]
+        let _ = marrow.Net.send_server(sl[0u64].net_chan, pkt)
+        sl[0u64].ui.screen_id = SCR_NONE
+        sl[0u64].ui.io_panel_open = false
+    }
+}
+
+/// Renders active native Minecraft container and config GUIs.
+pub fn on_hud_2d() needs { marrow.Core, marrow.Ui, marrow.Input, marrow.WorldRead, marrow.Net, marrow.Save } {
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<StateAnchor>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    render_hud_and_gui(mut sl[0u64])
+}
+
+/// Renders 3D working-area wireframes, laser beams, reactor core, transporters, and nukes.
+pub fn on_world_render_instanced() needs { marrow.Core, marrow.WorldRead, marrow.Gpu } {
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<StateAnchor>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    render_world_3d(mut sl[0u64])
+}
+
+/// Block placement: creates `MachineNode`, restores preserved FE/fluids, and registers `PortBus`.
+pub fn on_block_place() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    let pos: BlockCoord = BlockCoord { dim: ev.dim, x: ev.x, y: ev.y, z: ev.z }
+    let bh: u64 = if ev.block_hash != 0u64 { ev.block_hash }
+        else if marrow.WorldRead.block_meta(ev.block_state_id) is .Some(bm) { bm.block_hash }
+        else { 0u64 }
+    let kind: u8 = machine_kind_for_block(bh)
+    if kind == MK_NONE { return }
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<StateAnchor>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    if find_machine(sl[0u64].machines.view_of(), pos) is .Some(old_i) {
+        if kind == MK_INFINITY_BACKPACK && sl[0u64].machines[old_i].kind == MK_INFINITY_BACKPACK { return }
+        if kind == MK_TRANSPORTER && sl[0u64].machines[old_i].kind == MK_TRANSPORTER { return }
+        if kind == MK_CONVEYOR && sl[0u64].machines[old_i].kind == MK_CONVEYOR { return }
+        portbus_unregister_machine(pos, sl[0u64].machines[old_i].kind)
+        let _ = remove_machine_at(mut sl[0u64], old_i)
+    }
+    let ev_f: u8 = if ev.face < 6u8 { ev.face } else { DIR_NORTH }
+    let facing: u8 = read_block_facing(ev.block_state_id, read_live_facing(pos, ev_f))
+    let m: MachineNode = machine_node_new(pos, kind, facing, sl[0u64].cfg)
+    if ev.meta_id != 0u32 && kind != MK_CONVEYOR && kind != MK_TRANSPORTER && kind != MK_INFINITY_BACKPACK {
+        let d: IfItemData = read_item_data(ev.meta_id)
+        m.energy = clamp_i64(d.energy, 0i64, m.energy_cap)
+        if (d.flags & IFF_HAS_FLUIDS) != 0u16 {
+            if d.fa_hash != 0u64 && d.fa_mb > 0i32 { let _ = tank_fill_tagged(mut m.tank_a, d.fa_hash, d.fa_ore, d.fa_mb, false) }
+            if d.fb_hash != 0u64 && d.fb_mb > 0i32 { let _ = tank_fill_tagged(mut m.tank_b, d.fb_hash, d.fb_ore, d.fb_mb, false) }
+        }
+    }
+    portbus_register_machine(mut m)
+    let ni: u64 = sl[0u64].machines.len()
+    sl[0u64].machines.push(move m)
+    if kind == MK_CONVEYOR {
+        let tbuf: [u8; 128] = [0u8; 128]
+        let tsid: u32 = if ev.block_state_id != 0u32 { ev.block_state_id } else { marrow.WorldRead.get_block(pos.dim, pos.x, pos.y, pos.z) }
+        let tl: i64 = marrow.WorldRead.block_state_name(tsid, mut tbuf)
+        if tl > 0i64 && tl <= 128i64 {
+            if (try std.text.from_utf8_slice(tbuf[0u64..tl.to_u64()])) is .Ok { value: tnm } {
+                if tnm.contains("type=flat_fast") { sl[0u64].machines[ni].mode_a = CONV_FLAT_FAST }
+                else if tnm.contains("type=up_fast") { sl[0u64].machines[ni].mode_a = CONV_UP_FAST }
+                else if tnm.contains("type=down_fast") { sl[0u64].machines[ni].mode_a = CONV_DOWN_FAST }
+                else if tnm.contains("type=up") { sl[0u64].machines[ni].mode_a = CONV_UP }
+                else if tnm.contains("type=down") { sl[0u64].machines[ni].mode_a = CONV_DOWN }
+            }
+        }
+        update_conveyor_slope(mut sl[0u64], ni)
+    }
+    sl[0u64].dirty = true
+    marrow.Save.mark_dirty()
+}
+
+/// Block break: drops machine inventory/addons/attachments, preserves FE/fluids on dropped machine, and runs Infinity Drill/Saw AoE.
+pub fn on_block_break() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net, marrow.Save } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    let pos: BlockCoord = BlockCoord { dim: ev.dim, x: ev.x, y: ev.y, z: ev.z }
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<StateAnchor>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    let (_, creative, sneak) = if ev.player_id != 0u32 { player_state_flags(ev.player_id) } else { (false, false, false) }
+
+    if find_machine(sl[0u64].machines.view_of(), pos).is_some() {
+        close_sessions_at_pos(mut sl[0u64], pos)
+        if find_machine(sl[0u64].machines.view_of(), pos) is .Some(idx) {
+            let .Some(m) = remove_machine_at(mut sl[0u64], idx) else { return }
+            portbus_unregister_machine(pos, m.kind)
+            if m.kind == MK_MOB_DETECTOR || m.kind == MK_CONVEYOR {
+                marrow.WorldWrite.redstone_set(pos.dim, pos.x, pos.y, pos.z, 0u8)
+            }
+            let dp: marrow.Vec3d = marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64() + 0.5, z: pos.z.to_f64() + 0.5 }
+            if m.kind == MK_INFINITY_BACKPACK {
+                let d: IfItemData = read_item_data(m.backpack_meta)
+                d.backpack_id = m.backpack_id
+                d.energy = m.energy
+                d.fluid_mb = m.tank_a.amount
+                let mid: u32 = write_infinity_meta(m.backpack_meta, d) ?? m.backpack_meta
+                marrow.Core.suppress_vanilla_drops()
+                drop_stack_at(pos.dim, dp, stack_new(if_hash("infinity_backpack"), 1i32, mid))
+                sl[0u64].dirty = true
+                marrow.Save.mark_dirty()
+                return
+            }
+            let sp: MachineSpec = machine_spec(m.kind)
+            let tot: u64 = (sp.in_slots + sp.out_slots).to_u64()
+            let s: u64 = 0u64
+            while s < tot && s < MAX_SLOTS {
+                if !stack_is_empty(m.slots[s]) { drop_stack_at(pos.dim, dp, m.slots[s]) }
+                s += 1u64
+            }
+            let a: u64 = 0u64
+            while a < MAX_ADDONS {
+                if !stack_is_empty(m.addons[a]) { drop_stack_at(pos.dim, dp, m.addons[a]) }
+                a += 1u64
+            }
+            if m.kind == MK_CONVEYOR || m.kind == MK_TRANSPORTER {
+                let f: u64 = 0u64
+                while f < 6u64 {
+                    let ak: u8 = m.faces[f].kind
+                    if ak != 0u8 {
+                        let ih: u64 = if m.kind == MK_CONVEYOR { conveyor_upgrade_item(ak) } else { transporter_type_item(ak) }
+                        if ih != 0u64 { drop_stack_at(pos.dim, dp, stack_new(ih, 1i32, 0u32)) }
+                    }
+                    f += 1u64
+                }
+            } else if !creative && (m.energy > 0i64 || m.tank_a.amount > 0i32 || m.tank_b.amount > 0i32) {
+                let d: IfItemData = item_data_default()
+                d.energy = m.energy
+                if m.tank_a.amount > 0i32 || m.tank_b.amount > 0i32 {
+                    d.flags = IFF_HAS_FLUIDS
+                    d.fa_hash = m.tank_a.fluid_hash; d.fa_mb = m.tank_a.amount; d.fa_ore = m.tank_a.ore_tag
+                    d.fb_hash = m.tank_b.fluid_hash; d.fb_mb = m.tank_b.amount; d.fb_ore = m.tank_b.ore_tag
+                }
+                if write_item_data(0u32, d, m.energy > 0i64, false, 0u32, 0u32) is .Some(mid) {
+                    marrow.Core.suppress_vanilla_drops()
+                    drop_stack_at(pos.dim, dp, stack_new(machine_block_hash(m.kind), 1i32, mid))
+                }
+            }
+            sl[0u64].dirty = true
+            marrow.Save.mark_dirty()
+        }
+        return
+    }
+
+    // Infinity Drill / Saw AoE breaking
+    if ev.player_id != 0u32 && !sneak && !sl[0u64].in_aoe_break {
+        let slot: u16 = hand_slot(ev.player_id, 0u8)
+        let held: IfStack = stack_from_handle(marrow.WorldRead.player_slot_get(ev.player_id, slot))
+        if held.item_hash == if_hash("infinity_drill") {
+            handle_infinity_drill_break(mut sl[0u64], ev.player_id, slot, held, pos, ev.face, creative)
+        } else if held.item_hash == if_hash("infinity_saw") {
+            if marrow.WorldRead.block_meta(ev.block_state_id) is .Some(bm) {
+                if is_vanilla_log_item(bm.block_item_hash) {
+                    handle_infinity_saw_break(mut sl[0u64], ev.player_id, slot, held, pos, creative)
+                }
+            }
+        }
+    }
+}
+
+/// Block interact: settings copier, buckets, conveyor upgrades/dye/glowstone-fast, transporter attach, and machine GUIs.
+pub fn on_block_interact() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net, marrow.Save } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    if ev.player_id == 0u32 || ev.hand != 0u8 { return }
+    let pid: u32 = ev.player_id
+    let (alive, creative, sneak) = player_state_flags(pid)
+    if !alive { return }
+    let pos: BlockCoord = BlockCoord { dim: ev.dim, x: ev.x, y: ev.y, z: ev.z }
+    let slot: u16 = hand_slot(pid, 0u8)
+    let held: IfStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, slot))
+
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<StateAnchor>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+
+    // Lazily register a machine placed via `/setblock` if not yet in `st.machines`.
+    if find_machine(sl[0u64].machines.view_of(), pos).is_none() {
+        let sid: u32 = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y, pos.z)
+        let bh: u64 = if ev.block_hash != 0u64 { ev.block_hash } else if marrow.WorldRead.block_meta(sid) is .Some(bm) { bm.block_hash } else { 0u64 }
+        let mk: u8 = machine_kind_for_block(bh)
+        if mk != MK_NONE {
+            let m: MachineNode = machine_node_new(pos, mk, read_block_facing(sid, DIR_NORTH), sl[0u64].cfg)
+            portbus_register_machine(mut m)
+            sl[0u64].machines.push(move m)
+            sl[0u64].dirty = true
+        }
+    }
+
+    let .Some(mi) = find_machine(sl[0u64].machines.view_of(), pos) else { return }
+    let k: u8 = sl[0u64].machines[mi].kind
+
+    if held.item_hash == if_hash("machine_settings_copier") {
+        if use_settings_copier(mut sl[0u64], pid, slot, held, mi, sneak) {
+            marrow.Core.cancel_event()
+            marrow.Save.mark_dirty()
+        }
+        return
+    }
+
+    if k == MK_CONVEYOR {
+        let cu: u8 = conveyor_upgrade_for_item(held.item_hash)
+        if cu != CU_NONE {
+            let fc: u8 = if cu == CU_DROPPING { DIR_DOWN } else if cu == CU_DETECTION || cu == CU_BLINKING { DIR_UP } else if ev.face >= 2u8 && ev.face <= 5u8 { ev.face } else { sl[0u64].machines[mi].facing }
+            if sl[0u64].machines[mi].faces[fc.to_u64()].kind == CU_NONE {
+                sl[0u64].machines[mi].faces[fc.to_u64()] = FaceAttach { kind: cu, action: 0u8, param: if cu == CU_BLINKING { 2i32 } else { 1i32 }, filter: ghost_filter_default() }
+                if !creative { let _ = marrow.WorldWrite.set_player_slot(pid, slot, make_stack_handle(held.item_hash, (held.count - 1i32).to_u32(), held.meta_id)) }
+                sl[0u64].dirty = true
+                marrow.Core.cancel_event()
+                return
+            }
+        }
+        // Glowstone dust upgrades conveyor to fast (matching upstream ConveyorBlock).
+        if held.item_hash == id_h("minecraft:glowstone_dust") && sl[0u64].machines[mi].mode_a < CONV_FLAT_FAST {
+            sl[0u64].machines[mi].mode_a += 3u8
+            sync_conveyor_state(sl[0u64].machines[mi])
+            if !creative { let _ = marrow.WorldWrite.set_player_slot(pid, slot, make_stack_handle(held.item_hash, (held.count - 1i32).to_u32(), held.meta_id)) }
+            sl[0u64].dirty = true
+            marrow.Core.cancel_event()
+            return
+        }
+        let di: u8 = dye_index_for_item(held.item_hash)
+        if di < 16u8 {
+            sl[0u64].machines[mi].mode_b = di
+            if !creative { let _ = marrow.WorldWrite.set_player_slot(pid, slot, make_stack_handle(held.item_hash, (held.count - 1i32).to_u32(), held.meta_id)) }
+            sl[0u64].dirty = true
+            marrow.Core.cancel_event()
+            return
+        }
+        if !sneak {
+            open_session_server(mut sl[0u64], pid, SCR_CONVEYOR, pos, if ev.face < 6u8 { ev.face } else { 0u8 }, 0xFFFFu16, 0u64, 0u64)
+            marrow.Core.cancel_event()
+        }
+        return
+    }
+
+    if k == MK_TRANSPORTER {
+        let tt: u8 = transporter_type_for_item(held.item_hash)
+        if tt != TR_NONE {
+            let fc: u8 = if ev.face < 6u8 { dir_opp(ev.face) } else { DIR_DOWN }
+            if sl[0u64].machines[mi].faces[fc.to_u64()].kind == TR_NONE {
+                sl[0u64].machines[mi].faces[fc.to_u64()] = FaceAttach { kind: tt, action: TRA_INSERT, param: 1i32, filter: ghost_filter_default() }
+                if !creative { let _ = marrow.WorldWrite.set_player_slot(pid, slot, make_stack_handle(held.item_hash, (held.count - 1i32).to_u32(), held.meta_id)) }
+                sl[0u64].dirty = true
+                marrow.Core.cancel_event()
+                return
+            }
+        }
+        if !sneak {
+            let fc: u8 = 0u8
+            let f: u8 = 0u8
+            while f < 6u8 { if sl[0u64].machines[mi].faces[f.to_u64()].kind != TR_NONE { fc = f; break }; f += 1u8 }
+            open_session_server(mut sl[0u64], pid, SCR_TRANSPORTER, pos, fc, 0xFFFFu16, 0u64, 0u64)
+            marrow.Core.cancel_event()
+        }
+        return
+    }
+
+    if k == MK_INFINITY_BACKPACK {
+        if !sneak {
+            let (bpid, _) = ensure_backpack(mut sl[0u64], sl[0u64].machines[mi].backpack_id, infinity_tier_for_power(sl[0u64].machines[mi].energy))
+            sl[0u64].machines[mi].backpack_id = bpid
+            open_session_server(mut sl[0u64], pid, SCR_BACKPACK, pos, 0u8, 0xFFFFu16, 0u64, bpid)
+            marrow.Core.cancel_event()
+        }
+        return
+    }
+
+    // Bucket / Meat Feeder interaction on fluid-tank machines (when not sneaking)
+    if !sneak && machine_spec(k).port_fluid {
+        if bucket_interact_machine(mut sl[0u64].machines[mi], held, 255u8, creative) is .Some((nh, extra)) {
+            let _ = marrow.WorldWrite.set_player_slot(pid, slot, make_stack_handle(nh.item_hash, nh.count.to_u32(), nh.meta_id))
+            if !stack_is_empty(extra) { give_or_drop(pid, extra) }
+            sl[0u64].dirty = true
+            marrow.Save.mark_dirty()
+            marrow.Core.cancel_event()
+            return
+        }
+    }
+
+    if !sneak && held.item_hash != if_hash("straw") {
+        // Allow planting seeds directly on top of a Hydroponic Bed when clicking its UP face!
+        if k == MK_HYDROPONIC_BED && ev.face == DIR_UP && !stack_is_empty(held) && marrow.WorldRead.item_to_block(held.item_hash).is_some() {
+            return
+        }
+        open_session_server(mut sl[0u64], pid, SCR_MACHINE, pos, 0u8, 0xFFFFu16, 0u64, 0u64)
+        marrow.Core.cancel_event()
+    }
+}
+
+/// Block event: updates conveyor slopes on neighbor change.
+pub fn on_block_event() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(ev) = marrow.WorldWrite.block_event() else { return }
+    if ev.block_hash == if_hash("conveyor") && ev.kind == marrow.BEV_NEIGHBOR_CHANGED {
+        let .Some(lease) = claim_state() else { return }
+        defer marrow.state_release<StateAnchor>(move lease)
+        let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+        if find_machine(sl[0u64].machines.view_of(), BlockCoord { dim: ev.dim, x: ev.x, y: ev.y, z: ev.z }) is .Some(mi) {
+            update_conveyor_slope(mut sl[0u64], mi)
+        }
+    }
+}
+
+/// Item action: `pink_slime` `GAP-IF-00` guard, fertilizer, straw, buckets, MIT release, transporter attach, Infinity tools & backpack & nuke.
+pub fn on_item_action() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net, marrow.Save } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    let pid: u32 = ev.player_id
+    let ih: u64 = ev.item_hash
+    let sub: u32 = ev.flags & marrow.EV_FLAG_ITEM_SUBEVENT_MASK
+    let is_use_first: bool = sub == marrow.EV_FLAG_USE_FIRST
+    if pid == 0u32 || ih == 0u64 || (sub != 0u32 && !is_use_first) { return }
+
+    // Temporary anti-dupe guard for `GAP-IF-00`: `Mc264ItemProps.registerModItem` wrongly pairs
+    // `ITEM_PLAIN` `industrialforegoing:pink_slime` with the same-ID `MarrowLiquidBlock`.
+    if ih == if_hash("pink_slime") {
+        marrow.Core.cancel_event()
+        return
+    }
+
+    let (alive, creative, sneak) = player_state_flags(pid)
+    if !alive { return }
+    let slot: u16 = hand_slot(pid, ev.hand)
+    let held: IfStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, slot))
+    if held.item_hash != ih { return }
+    let has_block: bool = ev.face < 6u8
+    let pos: BlockCoord = BlockCoord { dim: ev.dim, x: ev.x, y: ev.y, z: ev.z }
+
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<StateAnchor>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+
+    if is_use_first {
+        if ih == if_hash("machine_settings_copier") && has_block {
+            if find_machine(sl[0u64].machines.view_of(), pos) is .Some(mi) {
+                if use_settings_copier(mut sl[0u64], pid, slot, held, mi, sneak) {
+                    marrow.Core.cancel_event()
+                    marrow.Save.mark_dirty()
+                }
+            }
+            return
+        }
+        if transporter_type_for_item(ih) == TR_NONE { return }
+    }
+
+    if ih == if_hash("fertilizer") && has_block {
+        if marrow.WorldWrite.apply_bonemeal(pos.dim, pos.x, pos.y, pos.z) {
+            let _ = marrow.WorldWrite.spawn_particle(pos.dim, id_h("minecraft:happy_villager"), marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64() + 0.5, z: pos.z.to_f64() + 0.5 }, marrow.Vec3d { x: 0.25, y: 0.25, z: 0.25 }, 0.05f32, 8u32, 0u64, 0u32)
+            if !creative { let _ = marrow.WorldWrite.set_player_slot(pid, slot, make_stack_handle(ih, (held.count - 1i32).to_u32(), held.meta_id)) }
+            marrow.Core.cancel_event()
+        }
+        return
+    }
+
+    if ih == if_hash("straw") {
+        if use_straw(mut sl[0u64], pid, ev.dim) { marrow.Core.cancel_event() }
+        return
+    }
+
+    if is_if_bucket(ih) && has_block {
+        if !sneak {
+            if find_machine(sl[0u64].machines.view_of(), pos) is .Some(mi) {
+                if machine_spec(sl[0u64].machines[mi].kind).port_fluid { return }
+            }
+        }
+        if place_fluid_bucket(pid, slot, fluid_for_bucket(ih), coord_step(pos, ev.face, 1i32), creative) {
+            marrow.Core.cancel_event()
+        }
+        return
+    }
+
+    if ih == if_hash("mob_imprisonment_tool") && has_block {
+        if mit_release(pid, slot, held, coord_step(pos, ev.face, 1i32)) {
+            marrow.Core.cancel_event()
+        }
+        return
+    }
+
+    // Placing `{item,fluid,world}_transporter_type` against any block creates/attaches a `transporter` in the adjacent space!
+    let tt: u8 = transporter_type_for_item(ih)
+    if tt != TR_NONE && has_block {
+        if find_machine(sl[0u64].machines.view_of(), pos) is .Some(pi) {
+            if sl[0u64].machines[pi].kind == MK_TRANSPORTER { return }
+        }
+        let tgt: BlockCoord = coord_step(pos, ev.face, 1i32)
+        let attach_face: u8 = dir_opp(ev.face)
+        if find_machine(sl[0u64].machines.view_of(), tgt) is .Some(ti) {
+            if sl[0u64].machines[ti].kind == MK_TRANSPORTER && sl[0u64].machines[ti].faces[attach_face.to_u64()].kind == TR_NONE {
+                sl[0u64].machines[ti].faces[attach_face.to_u64()] = FaceAttach { kind: tt, action: if sneak { TRA_EXTRACT } else { TRA_INSERT }, param: 1i32, filter: ghost_filter_default() }
+                if !creative { let _ = marrow.WorldWrite.set_player_slot(pid, slot, make_stack_handle(ih, (held.count - 1i32).to_u32(), held.meta_id)) }
+                sl[0u64].dirty = true; marrow.Save.mark_dirty(); marrow.Core.cancel_event()
+            }
+            return
+        }
+        if is_replaceable_state(marrow.WorldRead.get_block(tgt.dim, tgt.x, tgt.y, tgt.z)) {
+            if marrow.WorldRead.block_state_id("industrialforegoing:transporter") is .Some(tsid) {
+                let m: MachineNode = machine_node_new(tgt, MK_TRANSPORTER, DIR_NORTH, sl[0u64].cfg)
+                m.faces[attach_face.to_u64()] = FaceAttach { kind: tt, action: if sneak { TRA_EXTRACT } else { TRA_INSERT }, param: 1i32, filter: ghost_filter_default() }
+                sl[0u64].machines.push(move m)
+                marrow.WorldWrite.set_block(tgt.dim, tgt.x, tgt.y, tgt.z, tsid)
+                if !creative { let _ = marrow.WorldWrite.set_player_slot(pid, slot, make_stack_handle(ih, (held.count - 1i32).to_u32(), held.meta_id)) }
+                sl[0u64].dirty = true; marrow.Save.mark_dirty(); marrow.Core.cancel_event()
+            }
+        }
+        return
+    }
+
+    if ih == if_hash("infinity_backpack") && slot < 36u16 {
+        if sneak && has_block {
+            let tgt: BlockCoord = coord_step(pos, ev.face, 1i32)
+            if is_replaceable_state(marrow.WorldRead.get_block(tgt.dim, tgt.x, tgt.y, tgt.z)) {
+                if marrow.WorldRead.block_state_id("industrialforegoing:infinity_backpack_block[facing=north]") is .Some(bsid) {
+                    let d: IfItemData = read_item_data(held.meta_id)
+                    let (bpid, _) = ensure_backpack(mut sl[0u64], d.backpack_id, infinity_tier_for_power(d.energy))
+                    let m: MachineNode = machine_node_new(tgt, MK_INFINITY_BACKPACK, DIR_NORTH, sl[0u64].cfg)
+                    m.backpack_id = bpid
+                    m.backpack_meta = held.meta_id
+                    m.energy = d.energy
+                    if d.fluid_mb > 0i32 { let _ = tank_fill(mut m.tank_a, if_hash("biofuel"), d.fluid_mb, false) }
+                    portbus_register_machine(mut m)
+                    sl[0u64].machines.push(move m)
+                    marrow.WorldWrite.set_block(tgt.dim, tgt.x, tgt.y, tgt.z, bsid)
+                    if !creative { let _ = marrow.WorldWrite.set_player_slot(pid, slot, marrow.stack_handle_empty()) }
+                    sl[0u64].dirty = true; marrow.Save.mark_dirty(); marrow.Core.cancel_event()
+                }
+            }
+            return
+        }
+        open_backpack_from_slot(mut sl[0u64], pid, slot, held)
+        marrow.Core.cancel_event()
+        return
+    }
+
+    if ih == if_hash("infinity_nuke") && has_block && !sneak {
+        if place_infinity_nuke(mut sl[0u64], pid, slot, held, coord_step(pos, ev.face, 1i32), creative) {
+            marrow.Save.mark_dirty()
+            marrow.Core.cancel_event()
+        }
+        return
+    }
+
+    if is_infinity_item(ih) && slot < 36u16 && (sneak || !has_block) {
+        let zc: BlockCoord = BlockCoord { dim: ev.dim, x: 0i32, y: 0i32, z: 0i32 }
+        open_session_server(mut sl[0u64], pid, SCR_INFINITY_TOOL, zc, 0u8, slot, ih, 0u64)
+        marrow.Core.cancel_event()
+    }
+}
+
+/// Entity interact: Mob Imprisonment Tool capture, and Infinity Nuke arm / sneak-pickup.
+pub fn on_entity_interact() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+    let .Some(ev) = marrow.WorldRead.entity_interact_event() else { return }
+    if ev.hand != 0u8 || ev.player_id == 0u32 { return }
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<StateAnchor>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+
+    // Infinity Nuke: RMB arms, Sneak-RMB disarms & picks up!
+    if ev.target_type_hash == if_hash("infinity_nuke") {
+        let sneak: bool = (ev.flags & marrow.ENTITY_INTERACT_FLAG_SNEAKING) != 0u32
+        let i: u64 = 0u64
+        while i < sl[0u64].nukes.len() {
+            if sl[0u64].nukes[i].entity_bits == ev.target_id.bits {
+                let nk: NukeNode = sl[0u64].nukes[i]
+                let cp: marrow.Vec3d = marrow.Vec3d { x: nk.pos.x.to_f64() + 0.5, y: nk.pos.y.to_f64() + 0.75, z: nk.pos.z.to_f64() + 0.5 }
+                if sneak && nk.state < 2u8 {
+                    if marrow.WorldWrite.entity_despawn(ev.target_id) {
+                        give_or_drop(ev.player_id, stack_new(if_hash("infinity_nuke"), 1i32, nk.meta_id))
+                        let last: u64 = sl[0u64].nukes.len() - 1u64
+                        if (try sl[0u64].nukes.pop()) is .Ok { value: p } { if i < last { sl[0u64].nukes[i] = p } }
+                        sl[0u64].dirty = true; marrow.Save.mark_dirty()
+                    }
+                } else if nk.state == 0u8 {
+                    sl[0u64].nukes[i].state = 1u8
+                    sl[0u64].nukes[i].ticks = 0i32
+                    marrow.WorldWrite.play_sound(if_hash("nuke_arming"), 0u64, nk.pos.dim, cp, 1.0f32, 1.2f32, 0u16)
+                    sl[0u64].dirty = true; marrow.Save.mark_dirty()
+                }
+                marrow.Core.cancel_event()
+                return
+            }
+            i += 1u64
+        }
+        return
+    }
+
+    if ev.item_hash == if_hash("mob_imprisonment_tool") {
+        let slot: u16 = hand_slot(ev.player_id, 0u8)
+        let held: IfStack = stack_from_handle(marrow.WorldRead.player_slot_get(ev.player_id, slot))
+        if held.item_hash == ev.item_hash && mit_capture(sl[0u64], ev.player_id, slot, held, ev.target_id) {
+            marrow.Core.cancel_event()
+        }
+    }
+}
+
+/// Combat damage: scales Infinity Hammer/Trident damage by selected tier and applies Hammer AoE cleave.
+pub fn on_combat_damage() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let ci: marrow.CombatEventInfo = marrow.Core.combat_info()
+    if ci.weapon_hash != if_hash("infinity_hammer") && ci.weapon_hash != if_hash("infinity_trident") { return }
+    let pid: u32 = (ci.attacker_id & 0xFFFF_FFFFu64).to_u32()
+    if pid == 0u32 { return }
+    let slot: u16 = hand_slot(pid, 0u8)
+    let held: IfStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, slot))
+    if held.item_hash != ci.weapon_hash { return }
+    let d: IfItemData = read_item_data(held.meta_id)
+    let mt: u8 = infinity_tier_for_power(d.energy)
+    let sel: u8 = if d.selected_tier > mt { mt } else { d.selected_tier }
+    let bonus: f32 = (1i32 << sel.to_i32()).to_f32()
+    marrow.WorldWrite.set_damage_out(ci.damage_in + bonus)
+}
+
+/// Living death: suppresses drops for `mob_slaughter_factory` victims and rolls Infinity Hammer beheading skulls.
+pub fn on_living_death() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(ev) = marrow.WorldRead.living_death_event() else { return }
+    if ev.kind != marrow.LIVING_DEATH_EV_DEATH { return }
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<StateAnchor>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    if ev.damage_type_hash == if_hash("mob_slaughter") || sl[0u64].slaughter_victims.contains(ev.entity_id.bits) {
+        marrow.Core.suppress_vanilla_drops()
+        return
+    }
+    if ev.attacker_id.bits != 0u64 {
+        let pid: u32 = (ev.attacker_id.bits & 0xFFFF_FFFFu64).to_u32()
+        let held: IfStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, hand_slot(pid, 0u8)))
+        if held.item_hash == if_hash("infinity_hammer") {
+            let d: IfItemData = read_item_data(held.meta_id)
+            if d.sub_a > 0u8 {
+                if marrow.WorldRead.entity_get(ev.entity_id) is .Some(ei) {
+                    let sk: u64 = beheading_skull_for(ei.type_hash)
+                    if sk != 0u64 && (next_rng(mut sl[0u64]) % 100u64) < (d.sub_a.to_u64() * 15u64) {
+                        drop_stack_at(ev.dim, ei.pos, stack_new(sk, 1i32, 0u32))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Item tooltip hook.
+pub fn on_item_tooltip() needs { marrow.Ui, marrow.WorldRead } {
+    let .Some(ctx) = marrow.Ui.tooltip_context() else { return }
+    render_item_tooltip(ctx)
+}
+
+/// Dynamic `PortBus` I/O hook.
+pub fn on_port_io() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    let .Some(req) = marrow.WorldWrite.port_io_request() else { return }
+    let .Some(lease) = claim_state() else {
+        let _ = marrow.port_io_reply_amount(0i64)
+        return
+    }
+    defer marrow.state_release<StateAnchor>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    handle_port_io(mut sl[0u64], req)
+}
+
+/// Player join: ensures no stale session exists for `player_id`.
+pub fn on_player_join() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    if ev.player_id == 0u32 { return }
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<StateAnchor>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    close_session_server(mut sl[0u64], ev.player_id, false)
+}
+
+/// Player leave: refunds any carried GUI stack and closes session.
+pub fn on_player_leave() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    if ev.player_id == 0u32 { return }
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<StateAnchor>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    close_session_server(mut sl[0u64], ev.player_id, false)
+}
+
+/// Player death: refunds any carried GUI stack and closes session.
+pub fn on_player_death(ev: marrow.PlayerDeathEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<StateAnchor>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    close_session_server(mut sl[0u64], ev.player_id, true)
+}
+
+/// Receives and validates client-to-server packets.
+pub fn on_net_c2s() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Net, marrow.Save } {
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<StateAnchor>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    let buf: [u8; 64] = [0u8; 64]
+    let iters: u32 = 0u32
+    while iters < 64u32 {
+        let .Some((sender, len)) = marrow.Net.recv(sl[0u64].net_chan, mut buf) else { break }
+        if len > 0u32 && len <= 64u32 {
+            handle_c2s_packet(mut sl[0u64], sender, buf[0u64..len.to_u64()])
+        }
+        iters += 1u32
+    }
+    if sl[0u64].dirty { marrow.Save.mark_dirty() }
+}
+
+/// Receives server-to-client screen open/close sync packets.
+pub fn on_net_s2c() needs { marrow.Core, marrow.Net } {
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<StateAnchor>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    let buf: [u8; 64] = [0u8; 64]
+    let iters: u32 = 0u32
+    while iters < 32u32 {
+        let .Some((_, len)) = marrow.Net.recv(sl[0u64].net_s2c, mut buf) else { break }
+        if len == 38u32 && buf[0u64] == S2C_OPEN_SCREEN {
+            sl[0u64].ui.screen_id = wire.get_u16_le(buf, 1u64)
+            sl[0u64].ui.pos = BlockCoord {
+                dim: pkt_get_i32(buf, 3u64),
+                x: pkt_get_i32(buf, 7u64),
+                y: pkt_get_i32(buf, 11u64),
+                z: pkt_get_i32(buf, 15u64),
+            }
+            sl[0u64].ui.face = buf[19u64]
+            sl[0u64].ui.item_slot = wire.get_u16_le(buf, 20u64)
+            sl[0u64].ui.item_hash = wire.get_u64_le(buf, 22u64)
+            sl[0u64].ui.backpack_id = wire.get_u64_le(buf, 30u64)
+            sl[0u64].ui.io_panel_open = false
+            sl[0u64].ui.saw_host_open = false
+            sl[0u64].ui.opened_tick = sl[0u64].ui.anim_tick
+        } else if len == 1u32 && buf[0u64] == S2C_CLOSE_SCREEN {
+            sl[0u64].ui.screen_id = SCR_NONE
+            sl[0u64].ui.io_panel_open = false
+            sl[0u64].ui.saw_host_open = false
+        }
+        iters += 1u32
+    }
+}
+
+/// World load: clears transient UI (zero ghost screens), loads `IFW1` blob, and re-registers `PortBus`.
+pub fn on_world_load() needs { marrow.Core, marrow.WorldWrite, marrow.Save, marrow.Data } {
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<StateAnchor>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    portbus_unregister_all(mut sl[0u64])
+    sl[0u64].machines.clear()
+    sl[0u64].backpacks.clear()
+    sl[0u64].nukes.clear()
+    sl[0u64].extractions.clear()
+    sl[0u64].myc_active_until = [0u64; 16]
+    sl[0u64].next_backpack_id = 1u64
+    clear_transient_state(mut sl[0u64])
+    sl[0u64].cfg = config_load()
+    if marrow.Data.find_def_id(4u8, if_hash("infinity_nuke")) is .Some(did) {
+        sl[0u64].nuke_def_id = did
+    }
+    let probe: [u8; 0] = []
+    let sz: i64 = marrow.Save.load_blob(sl[0u64].save_key, mut probe)
+    if sz > 0i64 && sz <= 16_777_216i64 {
+        let need: u64 = sz.to_u64()
+        let buf: Vec<u8> = Vec.with_capacity<u8>(need)
+        let i: u64 = 0u64
+        while i < need { buf.push(0u8); i += 1u64 }
+        let got: i64 = marrow.Save.load_blob(sl[0u64].save_key, mut buf.items.slice_mut(0u64, need))
+        if got == sz {
+            if !decode_world_save(buf.view_of(), mut sl[0u64]) {
+                marrow.Core.log(.Warn, "industrialforegoing: rejected corrupt IFW1 world save blob")
+            }
+        }
+    }
+    portbus_register_all(mut sl[0u64])
+}
+
+/// World save: writes `IFW1` v1 save blob.
+pub fn on_world_save() needs { marrow.Core, marrow.Save } {
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<StateAnchor>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    let blob: Vec<u8> = encode_world_save(sl[0u64])
+    if marrow.Save.save_blob(sl[0u64].save_key, blob.view_of()) {
+        sl[0u64].dirty = false
+    }
+}
+
+/// Client command: `/industrialforegoing [config]` opens the native config screen.
+pub fn on_client_command() needs { marrow.Core } {
+    let cmd: str = marrow.Core.command_text().trim()
+    if cmd == "industrialforegoing" || cmd == "/industrialforegoing"
+        || cmd == "industrialforegoing config" || cmd == "/industrialforegoing config"
+    {
+        let .Some(lease) = claim_state() else { return }
+        defer marrow.state_release<StateAnchor>(move lease)
+        let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+        sl[0u64].ui.pending_open_config = 2u8
+        marrow.Core.cancel_event()
+    }
+}
+
+/// Screen lifecycle: handles `SCREEN_EVENT_OPEN_CONFIG` (ModMenu / Marrow config button).
+pub fn on_screen_lifecycle() needs { marrow.Core, marrow.Ui } {
+    let .Some(ev) = marrow.Ui.screen_event() else { return }
+    if ev.kind == marrow.SCREEN_EVENT_OPEN_CONFIG {
+        let target: str = marrow.Core.command_text()
+        let is_self: bool = target.is_empty() || target == IF_NS || ev.target_mod_hash == id_h(IF_NS)
+        if !is_self { return }
+        let .Some(lease) = claim_state() else { return }
+        defer marrow.state_release<StateAnchor>(move lease)
+        let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+        let flags: u32 = marrow.SCREEN_FLAG_ALLOW_OVER_MENU | marrow.SCREEN_FLAG_PAUSE | marrow.SCREEN_FLAG_MENU_BG
+        if marrow.Ui.open_local_screen_ex(SCR_CONFIG, flags) {
+            sl[0u64].ui.config_open = true
+        }
+    }
+}

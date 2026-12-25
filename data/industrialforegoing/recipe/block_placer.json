@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "D": "minecraft:dropper",
+    "M": "#industrialforegoing:machine_frame/pity",
+    "P": "#c:plastics",
+    "R": "minecraft:redstone"
+  },
+  "pattern": [
+    "PDP",
+    "DMD",
+    "PRP"
+  ],
+  "result": {
+    "id": "industrialforegoing:block_placer"
+  }
+}

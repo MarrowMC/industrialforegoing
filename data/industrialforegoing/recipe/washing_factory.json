@@ -1,0 +1,20 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "a": "#c:gears/diamond",
+    "b": "minecraft:furnace",
+    "c": "industrialforegoing:meat_feeder",
+    "g": "#c:plastics",
+    "m": "#industrialforegoing:machine_frame/advanced",
+    "p": "industrialforegoing:pink_slime_ingot"
+  },
+  "pattern": [
+    "pcp",
+    "gmg",
+    "aba"
+  ],
+  "result": {
+    "id": "industrialforegoing:washing_factory"
+  }
+}

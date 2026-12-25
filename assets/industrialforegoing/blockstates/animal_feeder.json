@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "facing=east": {
+      "model": "industrialforegoing:block/animal_feeder",
+      "y": 90
+    },
+    "facing=north": {
+      "model": "industrialforegoing:block/animal_feeder"
+    },
+    "facing=south": {
+      "model": "industrialforegoing:block/animal_feeder",
+      "y": 180
+    },
+    "facing=west": {
+      "model": "industrialforegoing:block/animal_feeder",
+      "y": 270
+    }
+  }
+}

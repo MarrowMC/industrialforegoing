@@ -1,0 +1,20 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "A": "minecraft:iron_axe",
+    "D": "#c:gears/gold",
+    "M": "#industrialforegoing:machine_frame/pity",
+    "P": "#c:plastics",
+    "R": "minecraft:redstone",
+    "S": "minecraft:iron_sword"
+  },
+  "pattern": [
+    "PDP",
+    "SMS",
+    "ARA"
+  ],
+  "result": {
+    "id": "industrialforegoing:mob_slaughter_factory"
+  }
+}

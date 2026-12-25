@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "facing=east": {
+      "model": "industrialforegoing:block/sewer",
+      "y": 90
+    },
+    "facing=north": {
+      "model": "industrialforegoing:block/sewer"
+    },
+    "facing=south": {
+      "model": "industrialforegoing:block/sewer",
+      "y": 180
+    },
+    "facing=west": {
+      "model": "industrialforegoing:block/sewer",
+      "y": 270
+    }
+  }
+}

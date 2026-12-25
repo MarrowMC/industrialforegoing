@@ -1,0 +1,69 @@
+namespace industrialforegoing
+
+// Clean-room `MSH2` quarter-pixel voxel shapes (1 pixel = 4 units, 1 block = 64 units)
+// for non-full-cube Industrial Foregoing blocks: `conveyor`, `transporter`, and
+// `infinity_backpack_block`.
+
+priv fn qb(x0: i16, y0: i16, z0: i16, x1: i16, y1: i16, z1: i16) -> content.QuarterBox {
+    content.QuarterBox {
+        min_x: x0 * 4i16,
+        min_y: y0 * 4i16,
+        min_z: z0 * 4i16,
+        max_x: x1 * 4i16,
+        max_y: y1 * 4i16,
+        max_z: z1 * 4i16,
+    }
+}
+
+priv fn set_all(mut b: content.ContentPackBuilder, path: str, sk: u16, boxes: [content.QuarterBox]) {
+    let _: bool = b.set_block_shape_msh2_channel(IF_NS, path, sk, content.MSH2_CH_OUTLINE, boxes)
+    let _: bool = b.set_block_shape_msh2_channel(IF_NS, path, sk, content.MSH2_CH_COLLISION, boxes)
+    let _: bool = b.set_block_shape_msh2_channel(IF_NS, path, sk, content.MSH2_CH_RAYCAST, boxes)
+}
+
+/// Registers `MSH2` voxel shapes for all non-full-cube Industrial Foregoing blocks.
+pub fn register_if_shapes(mut b: content.ContentPackBuilder) {
+    // Conveyor: flat is 1px tall (0..1/16); sloped up/down is ~0.40 block (26/64) matching upstream ConveyorBlock.
+    let flat_box: [content.QuarterBox; 1] = [qb(0i16, 0i16, 0i16, 16i16, 1i16, 16i16)]
+    let ramp_box: [content.QuarterBox; 1] = [content.QuarterBox {
+        min_x: 0i16, min_y: 0i16, min_z: 0i16,
+        max_x: 64i16, max_y: 26i16, max_z: 64i16,
+    }]
+    set_all(mut b, "conveyor", content.MSH2_STATE_DEFAULT, flat_box)
+    // state_key: bits 0..2 = facing (2..5 horizontal), bits 3..5 = type (0=flat,1=up,2=down,3=flat_fast,4=up_fast,5=down_fast).
+    let f: u16 = 2u16
+    while f <= 5u16 {
+        let t: u16 = 0u16
+        while t < 6u16 {
+            let sk: u16 = f | (t << 3u16)
+            if t == 0u16 || t == 3u16 {
+                set_all(mut b, "conveyor", sk, flat_box)
+            } else {
+                set_all(mut b, "conveyor", sk, ramp_box)
+            }
+            t += 1u16
+        }
+        f += 1u16
+    }
+
+    // Transporter: compact non-colliding central/frame raycast box (per-position 6-face shape gated on GAP-RFTB-01).
+    let tr_outline: [content.QuarterBox; 1] = [qb(2i16, 2i16, 2i16, 14i16, 14i16, 14i16)]
+    let empty: [content.QuarterBox; 0] = []
+    let _: bool = b.set_block_shape_msh2_channel(IF_NS, "transporter", content.MSH2_STATE_DEFAULT, content.MSH2_CH_OUTLINE, tr_outline)
+    let _: bool = b.set_block_shape_msh2_channel(IF_NS, "transporter", content.MSH2_STATE_DEFAULT, content.MSH2_CH_COLLISION, empty)
+    let _: bool = b.set_block_shape_msh2_channel(IF_NS, "transporter", content.MSH2_STATE_DEFAULT, content.MSH2_CH_RAYCAST, tr_outline)
+
+    // Infinity Backpack block: matches models/block/infinity_backpack_block.json (1.5..14.5, 0..14, 4..12).
+    let bp_north: content.QuarterBox = content.QuarterBox {
+        min_x: 6i16, min_y: 0i16, min_z: 16i16,
+        max_x: 58i16, max_y: 56i16, max_z: 48i16,
+    }
+    let bp_def: [content.QuarterBox; 1] = [bp_north]
+    set_all(mut b, "infinity_backpack_block", content.MSH2_STATE_DEFAULT, bp_def)
+    let bf: u8 = 2u8
+    while bf <= 5u8 {
+        let rot: [content.QuarterBox; 1] = [content.quarter_box_rotate_facing(bp_north, content.FACE_NORTH, bf)]
+        set_all(mut b, "infinity_backpack_block", bf.to_u16(), rot)
+        bf += 1u8
+    }
+}

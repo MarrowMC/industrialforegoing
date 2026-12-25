@@ -1,0 +1,73 @@
+// Unofficial Marrow port of InnovativeOnlineIndustries/Industrial-Foregoing (MIT, 26.1.2-3.7.5, a7cdb0e1).
+// Not made by, endorsed by, or affiliated with Buuz135, InnovativeOnlineIndustries, or Mojang Studios.
+Mod {
+    id: "industrialforegoing"
+    name: "Industrial Foregoing (Unofficial Marrow Port)"
+    version: "0.0.1"
+    side: .Both
+    sdk: "^0.3.8"
+    mc: ["26.4.1"]
+    license: "MIT"
+    description: "Industrial automation, latex and plastic processing, Dissolution Chamber, agriculture and husbandry, ore and fluid laser drills, ore-meat processing, 16 Mycelial generators and Reactor, conveyors, transporters, and Infinity tools. Unofficial Marrow port of Industrial Foregoing (26.1.2-3.7.5)."
+    icon: "assets/industrialforegoing/icon.png"
+    homepage: "https://github.com/MarrowMC/industrialforegoing"
+    issues: "https://github.com/MarrowMC/industrialforegoing/issues"
+    repo: "https://github.com/MarrowMC/industrialforegoing"
+    authors: ["MarrowMC", "Buuz135 (upstream)"]
+    contributors: [
+        Credit { name: "MarrowMC (unofficial port)", role: "Author", homepage: "https://github.com/MarrowMC/industrialforegoing" },
+        Credit { name: "Buuz135 (upstream author)", role: "Author", homepage: "https://github.com/InnovativeOnlineIndustries/Industrial-Foregoing" },
+        Credit { name: "MHanHanBing (upstream 1.21+ retexture)", role: "Contributor", homepage: "https://github.com/InnovativeOnlineIndustries/Industrial-Foregoing/pull/1591" },
+        Credit { name: "Coded (upstream conveyor models)", role: "Contributor" },
+        Credit { name: "CyanideX and the Unity team (upstream textures)", role: "Contributor" }
+    ]
+    links: [
+        Link { key: "modmenu.modrinth", url: "https://modrinth.com/mod/industrial-foregoing" },
+        Link { key: "modmenu.curseforge", url: "https://www.curseforge.com/minecraft/mc-mods/industrial-foregoing" },
+        Link { key: "industrialforegoing.upstream", url: "https://github.com/InnovativeOnlineIndustries/Industrial-Foregoing" }
+    ]
+    namespaces: ["industrialforegoing"]
+    has_config_screen: true
+    caps: [.Machine, .Render, .WorldRead, .WorldWrite, .Input, .Hud, .Assets, .Net, .Save]
+    hooks: [
+        .Init,
+        .Shutdown,
+        .ClientTick,
+        .ServerTick,
+        .Input,
+        .Hud2d,
+        .WorldRenderInstanced,
+        .PlayerJoin,
+        .PlayerLeave,
+        .PlayerDeath,
+        .BlockPlace,
+        .BlockBreak,
+        .BlockInteract,
+        .BlockEvent,
+        .ItemAction,
+        .EntityInteract,
+        .CombatDamage,
+        .LivingDeath,
+        .ItemTooltip,
+        .PortIo,
+        .NetC2s,
+        .NetS2c,
+        .WorldLoad,
+        .WorldSave,
+        .ConfigReload,
+        .ClientCommand,
+        .ScreenLifecycle,
+    ]
+    commands: [
+        Command {
+            name: "industrialforegoing"
+            side: .Client
+            perm_level: 0
+            executable: true
+            children: [
+                Literal { name: "config", perm_level: 0, executable: true }
+            ]
+        }
+    ]
+    deps: []
+}

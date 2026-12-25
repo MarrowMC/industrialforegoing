@@ -1,0 +1,299 @@
+namespace industrialforegoing
+
+// In-world 3D rendering (`on_world_render_instanced`) built strictly on `marrow.Gpu`
+// (Renderpearl-only, zero OpenGL):
+// - Toggleable 3D working-area wireframe boxes for all area machines
+// - Glowing 3D Laser Drill -> Laser Base beams (tinted by installed lens color)
+// - Mycelial Reactor spinning energy core + beams to nearby active Mycelial generators
+// - Transporter 6-face mounted plates (color-coded extract/insert) + flying 3D items
+// - Conveyor mounted upgrade plates + dye-color edge markers
+// - Placed Infinity Nuke 3D model + pulsing armed/charging warning ring
+// - Held Infinity Drill AoE wireframe preview
+
+@budget(max_heap_allocs: 0)
+priv fn wrap_pi(x: f64) -> f64 {
+    let tau: f64 = 6.283185307179586
+    let pi: f64 = 3.141592653589793
+    let v: f64 = x - ((x / tau).to_i64().to_f64()) * tau
+    if v > pi { v - tau } else if v < -pi { v + tau } else { v }
+}
+
+/// Fast zero-alloc `sin(x)` in radians.
+@budget(max_heap_allocs: 0)
+pub fn fast_sin(x: f64) -> f64 {
+    let pi: f64 = 3.141592653589793
+    let hpi: f64 = 1.5707963267948966
+    let t: f64 = wrap_pi(x)
+    if t > hpi { t = pi - t }
+    else if t < -hpi { t = -pi - t }
+    let t2: f64 = t * t
+    t * (1.0 - t2 * (0.16666666666666666 - t2 * (0.008333333333333333 - t2 * 0.0001984126984126984)))
+}
+
+/// Fast zero-alloc `cos(x)` in radians.
+@budget(max_heap_allocs: 0)
+pub fn fast_cos(x: f64) -> f64 {
+    fast_sin(x + 1.5707963267948966)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn quat_yaw(rad: f64) -> [f32; 4] {
+    let h: f64 = rad * 0.5
+    [0.0f32, fast_sin(h).to_f32(), 0.0f32, fast_cos(h).to_f32()]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn quat_for_face(face: u8) -> [f32; 4] {
+    let s: f32 = 0.70710678f32
+    if face == DIR_SOUTH { return [0.0f32, 0.0f32, 0.0f32, 1.0f32] }
+    if face == DIR_NORTH { return [0.0f32, 1.0f32, 0.0f32, 0.0f32] }
+    if face == DIR_EAST { return [0.0f32, s, 0.0f32, s] }
+    if face == DIR_WEST { return [0.0f32, -s, 0.0f32, s] }
+    if face == DIR_UP { return [-s, 0.0f32, 0.0f32, s] }
+    [s, 0.0f32, 0.0f32, s]
+}
+
+priv fn add_beam(mut out: Vec<marrow.BeamSegment>, cam: marrow.CameraPose, a: [f64; 3], b: [f64; 3], width: f32, glow: f32, rgba: u32) {
+    if out.len() >= 2048u64 { return }
+    let col: u32 = marrow.pack_rgba_le(rgba)
+    out.push(marrow.BeamSegment {
+        rel_start: [(a[0] - cam.x).to_f32(), (a[1] - cam.y).to_f32(), (a[2] - cam.z).to_f32()],
+        width,
+        rel_end: [(b[0] - cam.x).to_f32(), (b[1] - cam.y).to_f32(), (b[2] - cam.z).to_f32()],
+        glow_or_dash: glow,
+        rgba_start: col,
+        rgba_end: col,
+        uv_flags: [marrow.BEAM_WORLD_WIDTH | marrow.BEAM_ADDITIVE_HDR, 0u16, 0u16, 0u16],
+    })
+}
+
+priv fn add_line(mut out: Vec<marrow.BeamSegment>, cam: marrow.CameraPose, a: [f64; 3], b: [f64; 3], rgba: u32, w: f32) {
+    if out.len() >= 2048u64 { return }
+    let col: u32 = marrow.pack_rgba_le(rgba)
+    out.push(marrow.BeamSegment {
+        rel_start: [(a[0] - cam.x).to_f32(), (a[1] - cam.y).to_f32(), (a[2] - cam.z).to_f32()],
+        width: w,
+        rel_end: [(b[0] - cam.x).to_f32(), (b[1] - cam.y).to_f32(), (b[2] - cam.z).to_f32()],
+        glow_or_dash: 0.0f32,
+        rgba_start: col,
+        rgba_end: col,
+        uv_flags: [marrow.BEAM_PIXEL_WIDTH, 0u16, 0u16, 0u16],
+    })
+}
+
+priv fn add_wire_box(mut out: Vec<marrow.BeamSegment>, cam: marrow.CameraPose, x0: f64, y0: f64, z0: f64, x1: f64, y1: f64, z1: f64, rgba: u32, w: f32) {
+    add_line(mut out, cam, [x0, y0, z0], [x1, y0, z0], rgba, w)
+    add_line(mut out, cam, [x1, y0, z0], [x1, y0, z1], rgba, w)
+    add_line(mut out, cam, [x1, y0, z1], [x0, y0, z1], rgba, w)
+    add_line(mut out, cam, [x0, y0, z1], [x0, y0, z0], rgba, w)
+    add_line(mut out, cam, [x0, y1, z0], [x1, y1, z0], rgba, w)
+    add_line(mut out, cam, [x1, y1, z0], [x1, y1, z1], rgba, w)
+    add_line(mut out, cam, [x1, y1, z1], [x0, y1, z1], rgba, w)
+    add_line(mut out, cam, [x0, y1, z1], [x0, y1, z0], rgba, w)
+    add_line(mut out, cam, [x0, y0, z0], [x0, y1, z0], rgba, w)
+    add_line(mut out, cam, [x1, y0, z0], [x1, y1, z0], rgba, w)
+    add_line(mut out, cam, [x1, y0, z1], [x1, y1, z1], rgba, w)
+    add_line(mut out, cam, [x0, y0, z1], [x0, y1, z1], rgba, w)
+}
+
+priv fn add_world_item(mut out: Vec<marrow.WorldItemInstance>, item_hash: u64, meta_id: u32, pos: [f64; 3], quat: [f32; 4], scale: f32) {
+    if item_hash == 0u64 || out.len() >= 1024u64 { return }
+    out.push(marrow.WorldItemInstance {
+        item_hash,
+        meta_id,
+        display_ctx: marrow.ITEM_DISPLAY_FIXED,
+        space: marrow.WORLD_ITEM_SPACE_WORLD,
+        block_light: 15u8,
+        sky_light: 15u8,
+        pos,
+        quat,
+        scale: [scale, scale, scale],
+        flags: marrow.WORLD_ITEM_FLAG_AUTO_LIGHT | marrow.WORLD_ITEM_FLAG_MIN_LIGHT,
+        pad: 0u16,
+    })
+}
+
+/// Renders all Industrial Foregoing 3D beams, wireframes, transporter items, and Infinity Nukes.
+pub fn render_world_3d(mut st: LiveState) needs { marrow.WorldRead, marrow.Gpu } {
+    let cam: marrow.CameraPose = marrow.Gpu.camera_pose()
+    st.render.beams.clear()
+    st.render.lines.clear()
+    st.render.items.clear()
+
+    let pids: [u32; 8] = [0u32; 8]
+    let pn: u32 = marrow.WorldRead.player_list(mut pids)
+    let cur_dim: i32 = if pn > 0u32 { marrow.WorldRead.player_dim(pids[0u64]) } else { 0i32 }
+    let t: f64 = st.ui.anim_tick.to_f64() + cam.partial_tick.to_f64()
+    let pulse: f32 = (0.85 + 0.15 * fast_sin(t * 0.25)).to_f32()
+
+    let i: u64 = 0u64
+    while i < st.machines.len() {
+        let m: view MachineNode = st.machines[i]
+        if m.pos.dim == cur_dim {
+            let cx: f64 = m.pos.x.to_f64() + 0.5
+            let cy: f64 = m.pos.y.to_f64() + 0.5
+            let cz: f64 = m.pos.z.to_f64() + 0.5
+            let ddx: f64 = cx - cam.x
+            let ddy: f64 = cy - cam.y
+            let ddz: f64 = cz - cam.z
+            if ddx * ddx + ddy * ddy + ddz * ddz <= 4096.0 {
+                let sp: MachineSpec = machine_spec(m.kind)
+                // 1. Working-area 3D wireframe
+                if st.cfg.render_working_areas && m.show_area && sp.range_type != RNG_NONE {
+                    let (rng, _, _, _) = machine_addon_stats(m)
+                    let bx: IntBox = compute_range_box(m.pos, m.facing, m.kind, rng)
+                    let col: u32 = if sp.area_rgba != 0u32 { sp.area_rgba } else { 0x00E5_FFFFu32 }
+                    add_wire_box(
+                        mut st.render.lines, cam,
+                        bx.x0.to_f64() + 0.01, bx.y0.to_f64() + 0.01, bx.z0.to_f64() + 0.01,
+                        (bx.x1 + 1i32).to_f64() - 0.01, (bx.y1 + 1i32).to_f64() - 0.01, (bx.z1 + 1i32).to_f64() - 0.01,
+                        col, 2.5f32,
+                    )
+                }
+                // 2. Laser Drill -> Laser Base 3D beam (tinted by target's first installed lens!)
+                if st.cfg.render_laser_beams && m.kind == MK_LASER_DRILL && m.has_target {
+                    let col: u32 = 0x00E5_FFFFu32
+                    if find_machine(st.machines.view_of(), m.target) is .Some(ti) {
+                        let lc: u8 = lens_color_index(st.machines[ti].slots[0u64].item_hash)
+                        if lc < 16u8 { col = dye_rgba(lc) }
+                    }
+                    let tx: f64 = m.target.x.to_f64() + 0.5
+                    let ty: f64 = m.target.y.to_f64() + 0.5
+                    let tz: f64 = m.target.z.to_f64() + 0.5
+                    let active: bool = m.active_until >= st.server_tick || st.cfg.free_energy || m.energy >= 1000i64
+                    let w: f32 = if active { 0.18f32 * pulse } else { 0.07f32 }
+                    add_beam(mut st.render.beams, cam, [cx, cy, cz], [tx, ty, tz], w, 1.6f32, col)
+                    if active {
+                        add_beam(mut st.render.beams, cam, [cx, cy, cz], [tx, ty, tz], 0.06f32, 2.0f32, 0xFFFF_FFFFu32)
+                    }
+                }
+                // 3. Mycelial Reactor glowing core & beams to nearby active Mycelial generators
+                if st.cfg.render_laser_beams && m.kind == MK_MYCELIAL_REACTOR {
+                    let active: bool = m.aux_i32 == 0xFFFFi32
+                    let rcol: u32 = if active { 0xE066_FFFFu32 } else { 0x7A4E_AAFFu32 }
+                    let rad: f64 = if active { 0.65 } else { 0.35 }
+                    let s: u32 = 0u32
+                    while s < 8u32 {
+                        let a0: f64 = t * 0.09 + s.to_f64() * 0.7853981633974483
+                        let a1: f64 = a0 + 0.7853981633974483
+                        add_beam(mut st.render.beams, cam,
+                            [cx + fast_cos(a0) * rad, cy + 0.9, cz + fast_sin(a0) * rad],
+                            [cx + fast_cos(a1) * rad, cy + 0.9, cz + fast_sin(a1) * rad],
+                            if active { 0.09f32 } else { 0.035f32 }, 1.5f32, rcol)
+                        s += 1u32
+                    }
+                }
+                // 4. Transporter 6-face mounted plates + subtle extract/insert ring
+                if m.kind == MK_TRANSPORTER {
+                    let f: u8 = 0u8
+                    while f < 6u8 {
+                        let fa: FaceAttach = m.faces[f.to_u64()]
+                        if fa.kind != TR_NONE {
+                            let (dx, dy, dz) = dir_vec(f)
+                            let px: f64 = cx + dx.to_f64() * 0.44
+                            let py: f64 = cy + dy.to_f64() * 0.44
+                            let pz: f64 = cz + dz.to_f64() * 0.44
+                            add_world_item(mut st.render.items, transporter_type_item(fa.kind), 0u32, [px, py, pz], quat_for_face(dir_opp(f)), 0.55f32)
+                            let bcol: u32 = if fa.action == TRA_EXTRACT { 0xFF88_22FFu32 } else { 0x33AA_FFFFu32 }
+                            add_wire_box(mut st.render.lines, cam, px - 0.18, py - 0.18, pz - 0.18, px + 0.18, py + 0.18, pz + 0.18, bcol, 2.0f32)
+                        }
+                        f += 1u8
+                    }
+                }
+                // 5. Conveyor mounted upgrade plates + dye edge marker (full block tint awaits GAP-RFTB-02)
+                if m.kind == MK_CONVEYOR {
+                    if m.mode_b != 15u8 && m.mode_b < 16u8 {
+                        let dc: u32 = dye_rgba(m.mode_b)
+                        add_wire_box(mut st.render.lines, cam, m.pos.x.to_f64() + 0.04, m.pos.y.to_f64() + 0.07, m.pos.z.to_f64() + 0.04, m.pos.x.to_f64() + 0.96, m.pos.y.to_f64() + 0.09, m.pos.z.to_f64() + 0.96, dc, 2.0f32)
+                    }
+                    let f: u8 = 0u8
+                    while f < 6u8 {
+                        let fa: FaceAttach = m.faces[f.to_u64()]
+                        if fa.kind != CU_NONE {
+                            let (dx, dy, dz) = dir_vec(f)
+                            let px: f64 = cx + dx.to_f64() * 0.42
+                            let py: f64 = m.pos.y.to_f64() + 0.25 + dy.to_f64() * 0.15
+                            let pz: f64 = cz + dz.to_f64() * 0.42
+                            add_world_item(mut st.render.items, conveyor_upgrade_item(fa.kind), 0u32, [px, py, pz], quat_for_face(dir_opp(f)), 0.45f32)
+                        }
+                        f += 1u8
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+
+    // 6. Flying items inside Transporters
+    let fi: u64 = 0u64
+    while fi < st.flying.len() {
+        let fl: FlyingItem = st.flying[fi]
+        if fl.dim == cur_dim && fl.life > 0u8 {
+            let u: f64 = (fl.age.to_f64() + cam.partial_tick.to_f64()) / fl.life.to_f64()
+            let uu: f64 = if u < 0.0 { 0.0 } else if u > 1.0 { 1.0 } else { u }
+            let px: f64 = fl.from[0] + (fl.to[0] - fl.from[0]) * uu
+            let py: f64 = fl.from[1] + (fl.to[1] - fl.from[1]) * uu
+            let pz: f64 = fl.from[2] + (fl.to[2] - fl.from[2]) * uu
+            add_world_item(mut st.render.items, fl.item_hash, fl.meta_id, [px, py, pz], quat_yaw(t * 0.2), 0.35f32)
+        }
+        fi += 1u64
+    }
+
+    // 7. Placed Infinity Nuke 3D entities + pulsing armed ring
+    let ni: u64 = 0u64
+    while ni < st.nukes.len() {
+        let nk: NukeNode = st.nukes[ni]
+        if nk.pos.dim == cur_dim {
+            let nx: f64 = nk.pos.x.to_f64() + 0.5
+            let ny: f64 = nk.pos.y.to_f64() + 0.75
+            let nz: f64 = nk.pos.z.to_f64() + 0.5
+            let spin: f64 = if nk.state >= 1u8 { t * 0.35 } else { t * 0.03 }
+            add_world_item(mut st.render.items, if_hash("infinity_nuke"), nk.meta_id, [nx, ny, nz], quat_yaw(spin), 1.35f32)
+            if nk.state >= 1u8 {
+                let rr: f64 = if nk.state == 2u8 { nk.shell_r.to_f64() + 0.5 } else { 0.8 + 0.25 * fast_sin(t * 0.4) }
+                let col: u32 = if nk.state == 2u8 { 0xFF33_00FFu32 } else { 0xFFAA_00FFu32 }
+                add_wire_box(mut st.render.lines, cam, nx - rr, ny - 0.7, nz - rr, nx + rr, ny + 0.8, nz + rr, col, 3.0f32)
+            }
+        }
+        ni += 1u64
+    }
+
+    // 8. Held Infinity Drill AoE wireframe preview
+    if st.cfg.render_drill_outline && pn > 0u32 {
+        let pid: u32 = pids[0u64]
+        let sel: u16 = marrow.WorldRead.player_selected_slot(pid.to_u64()).to_u16()
+        let held: IfStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, sel))
+        if held.item_hash == if_hash("infinity_drill") {
+            let d: IfItemData = read_item_data(held.meta_id)
+            let mt: u8 = infinity_tier_for_power(d.energy)
+            let r: i32 = (if d.selected_tier > mt { mt } else { d.selected_tier }).to_i32()
+            if r > 0i32 {
+                if marrow.WorldRead.player_pose(pid) is .Some((pp, yaw, pitch)) {
+                    let eye: f32 = marrow.WorldRead.player_eye_height(pid) ?? 1.62f32
+                    let orig: marrow.Vec3d = marrow.Vec3d { x: pp.x, y: pp.y + eye.to_f64(), z: pp.z }
+                    if marrow.WorldRead.raycast_shapes(cur_dim, orig, look_dir(yaw, pitch), 5.0f32, 0u32) is .Some(hit) {
+                        let (rx, ry, rz): (i32, i32, i32) = if hit.face == DIR_UP || hit.face == DIR_DOWN { (r, 0i32, r) }
+                            else if hit.face == DIR_NORTH || hit.face == DIR_SOUTH { (r, r, 0i32) }
+                            else { (0i32, r, r) }
+                        add_wire_box(
+                            mut st.render.lines, cam,
+                            (hit.x - rx).to_f64() - 0.005, (hit.y - ry).to_f64() - 0.005, (hit.z - rz).to_f64() - 0.005,
+                            (hit.x + rx + 1i32).to_f64() + 0.005, (hit.y + ry + 1i32).to_f64() + 0.005, (hit.z + rz + 1i32).to_f64() + 0.005,
+                            (infinity_tier_rgb(r.to_u8()) << 8u32) | 0xFFu32, 2.0f32,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if !st.render.beams.is_empty() {
+        marrow.Gpu.beam_draw(st.render.beams.view_of(), true)
+    }
+    if !st.render.lines.is_empty() {
+        marrow.Gpu.line_draw(st.render.lines.view_of(), false)
+    }
+    if !st.render.items.is_empty() {
+        let _ = marrow.Gpu.world_item_draw(st.render.items.view_of())
+    }
+}

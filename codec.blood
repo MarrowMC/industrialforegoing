@@ -1,0 +1,842 @@
+namespace industrialforegoing
+
+// Canonical unwrapped `MCP1` item component codec (`industrialforegoing:data`,
+// `marrow:energy`, `industrialforegoing:bar`, `marrow:bar`), versioned fail-closed
+// `IFW1` world save/load codec, and bounded `NetC2s` / `NetS2c` wire codecs.
+
+priv const ITEM_MAGIC: u32 = 0x3144_4649u32 // "IFD1"
+priv const SAVE_MAGIC: u32 = 0x3157_4649u32 // "IFW1"
+priv const SAVE_VERSION: u16 = 1u16
+priv const MAX_SAVE_MACHINES: u32 = 16_384u32
+priv const MAX_SAVE_BACKPACKS: u32 = 4_096u32
+priv const MAX_SAVE_NUKES: u32 = 256u32
+priv const MAX_SAVE_EXTRACTIONS: u32 = 4_096u32
+priv const MAX_NAME_BYTES: u64 = 96u64
+
+// `IfItemData.flags` bits
+/// Infinity item: `can_charge` is `false` when set (default = can charge).
+pub const IFF_NO_CHARGE: u16 = 1u16 << 0u16
+/// Infinity item: special mode enabled.
+pub const IFF_SPECIAL_ON: u16 = 1u16 << 1u16
+/// Infinity Trident: channeling enabled.
+pub const IFF_CHANNELING: u16 = 1u16 << 2u16
+/// Infinity Backpack: magnet enabled.
+pub const IFF_MAGNET: u16 = 1u16 << 3u16
+/// Mob Imprisonment Tool: contains a captured mob.
+pub const IFF_HAS_MOB: u16 = 1u16 << 4u16
+/// Mob Imprisonment Tool: captured mob is a baby.
+pub const IFF_MOB_BABY: u16 = 1u16 << 5u16
+/// Machine Settings Copier: holds copied settings.
+pub const IFF_HAS_SETTINGS: u16 = 1u16 << 6u16
+/// Hydroponic Simulation Processor: holds crop simulation data.
+pub const IFF_HAS_SIM: u16 = 1u16 << 7u16
+/// Dropped machine / bucket: holds preserved fluids.
+pub const IFF_HAS_FLUIDS: u16 = 1u16 << 8u16
+/// Copied settings: `show_area`.
+pub const IFF_SET_AREA: u16 = 1u16 << 9u16
+/// Copied settings: `locked`.
+pub const IFF_SET_LOCKED: u16 = 1u16 << 10u16
+
+// C2S packet opcodes (all validated server-side)
+/// Slot click: `[u8 op=1][u16 screen_id][u8 zone][u16 slot][u8 action][u8 arg]` (8 B).
+/// `zone`: 0=machine/backpack slots, 1=player_inv(0..35), 2=addons(0..2), 3=ghost_filter(0..7), 4=tank_bucket(0..2).
+pub const C2S_SLOT_CLICK: u8 = 1u8
+/// Button click: `[u8 op=2][u16 screen_id][u16 button_id][i32 value]` (9 B).
+pub const C2S_BUTTON: u8 = 2u8
+/// Close active screen: `[u8 op=3]` (1 B).
+pub const C2S_CLOSE_SCREEN: u8 = 3u8
+/// Hotkey trigger (`0` = open Infinity Backpack): `[u8 op=4][u8 key_id]` (2 B).
+pub const C2S_HOTKEY: u8 = 4u8
+
+// S2C packet opcodes
+/// Open/sync screen header (38 B):
+/// `[u8 op=1][u16 sid][i32 dim,x,y,z][u8 face][u16 item_slot][u64 item_hash][u64 backpack_id]`.
+pub const S2C_OPEN_SCREEN: u8 = 1u8
+/// Close client screen (1 B).
+pub const S2C_CLOSE_SCREEN: u8 = 2u8
+
+// GUI button IDs
+/// Cycle redstone mode.
+pub const BTN_RS_MODE: u16 = 1u16
+/// Toggle 3D working-area wireframe.
+pub const BTN_SHOW_AREA: u16 = 2u16
+/// Toggle working-area particles.
+pub const BTN_SHOW_PARTICLES: u16 = 3u16
+/// Toggle input slot lock.
+pub const BTN_LOCK: u16 = 4u16
+/// Cycle sided I/O: `val = (group << 8) | face`.
+pub const BTN_SIDE_IO: u16 = 5u16
+/// Cycle `mode_a` (or set to `val` if `val >= 0`).
+pub const BTN_MODE_A: u16 = 6u16
+/// Cycle `mode_b`.
+pub const BTN_MODE_B: u16 = 7u16
+/// Cycle `mode_c`.
+pub const BTN_MODE_C: u16 = 8u16
+/// Cycle `mode_d`.
+pub const BTN_MODE_D: u16 = 9u16
+/// Cycle `mode_e` (stonework generator).
+pub const BTN_MODE_E: u16 = 10u16
+/// Adjust `aux_i32` by delta `val` (laser depth / enchant level).
+pub const BTN_AUX_DELTA: u16 = 11u16
+/// Conveyor/transporter: toggle whitelist/blacklist on active face.
+pub const BTN_FILTER_WL: u16 = 12u16
+/// Conveyor/transporter: toggle extract/insert action on active face.
+pub const BTN_FACE_ACTION: u16 = 13u16
+/// Conveyor/transporter: adjust face `param` by `val`.
+pub const BTN_FACE_PARAM: u16 = 14u16
+/// Conveyor/transporter: select active face `val` (0..5).
+pub const BTN_SELECT_FACE: u16 = 15u16
+/// Conveyor/transporter: remove attachment on active face and return item.
+pub const BTN_REMOVE_FACE: u16 = 16u16
+/// Infinity tool: adjust selected tier by `val` (-1/+1).
+pub const BTN_INF_TIER: u16 = 20u16
+/// Infinity tool: toggle `can_charge`.
+pub const BTN_INF_CHARGE: u16 = 21u16
+/// Infinity tool: toggle `special` (or channeling).
+pub const BTN_INF_SPECIAL: u16 = 22u16
+/// Infinity tool: adjust `sub_a` (beheading / loyalty / plunger action) by `val`.
+pub const BTN_INF_SUB_A: u16 = 23u16
+/// Infinity tool: adjust `sub_b` (riptide) by `val`.
+pub const BTN_INF_SUB_B: u16 = 24u16
+/// Infinity Backpack: toggle magnet.
+pub const BTN_BP_MAGNET: u16 = 25u16
+/// Infinity Backpack: cycle pickup mode (0/1/2).
+pub const BTN_BP_PICKUP: u16 = 26u16
+/// Click fluid tank `val` (0..2) with carried/selected bucket.
+pub const BTN_TANK_CLICK: u16 = 30u16
+
+/// Decoded per-item Industrial Foregoing metadata (stored in unwrapped canonical `MCP1`).
+pub struct IfItemData {
+    /// Stored FE (Infinity items or dropped machines).
+    pub energy: i64
+    /// Bitmask of `IFF_*`.
+    pub flags: u16
+    /// Stored biofuel (Infinity items) or meat (Meat Feeder) in mB.
+    pub fluid_mb: i32
+    /// Selected `InfinityTier` (`0..=6`).
+    pub selected_tier: u8
+    /// Sub-level A: Hammer beheading, Trident loyalty, Launcher plunger (`0`=release,`1`=capture,`2`=explosive), Backpack pickup mode.
+    pub sub_a: u8
+    /// Sub-level B: Trident riptide.
+    pub sub_b: u8
+    /// World-saved Infinity Backpack ID.
+    pub backpack_id: u64
+    /// Ore-meat tag hash (for `raw_ore_meat_bucket` / `fermented_ore_meat_bucket`).
+    pub ore_tag: u64
+    /// Captured mob entity type hash (MIT).
+    pub mob_type: u64
+    /// Captured mob health (MIT).
+    pub mob_hp: i32
+    /// Captured mob max health (MIT).
+    pub mob_max_hp: i32
+    /// Captured mob display name (MIT).
+    pub mob_name: str
+    /// Hydroponic Simulation Processor crop item hash.
+    pub sim_crop: u64
+    /// Hydroponic Simulation Processor primary output item hash.
+    pub sim_out: u64
+    /// Hydroponic Simulation Processor execution count.
+    pub sim_execs: i64
+    /// Copied machine settings (for `machine_settings_copier`).
+    pub set_rs: u8
+    /// Copied `mode_a..mode_e`.
+    pub set_modes: [u8; 5]
+    /// Copied `aux_i32`.
+    pub set_aux: i32
+    /// Copied `SideIo`.
+    pub set_io: SideIo
+    /// Preserved dropped-machine tank A/B/C.
+    pub fa_hash: u64
+    /// Preserved tank A mB.
+    pub fa_mb: i32
+    /// Preserved tank A ore tag.
+    pub fa_ore: u64
+    /// Preserved tank B hash.
+    pub fb_hash: u64
+    /// Preserved tank B mB.
+    pub fb_mb: i32
+    /// Preserved tank B ore tag.
+    pub fb_ore: u64
+}
+
+/// Returns a default empty `IfItemData`.
+pub fn item_data_default() -> IfItemData {
+    IfItemData {
+        energy: 0i64, flags: 0u16, fluid_mb: 0i32,
+        selected_tier: 0u8, sub_a: 0u8, sub_b: 0u8,
+        backpack_id: 0u64, ore_tag: 0u64,
+        mob_type: 0u64, mob_hp: 0i32, mob_max_hp: 0i32, mob_name: "",
+        sim_crop: 0u64, sim_out: 0u64, sim_execs: 0i64,
+        set_rs: 0u8, set_modes: [0u8; 5], set_aux: 0i32, set_io: side_io_default(),
+        fa_hash: 0u64, fa_mb: 0i32, fa_ore: 0u64,
+        fb_hash: 0u64, fb_mb: 0i32, fb_ore: 0u64,
+    }
+}
+
+/// Returns `true` when `d` carries no non-default data.
+@budget(max_heap_allocs: 0)
+pub fn item_data_is_empty(d: IfItemData) -> bool {
+    d.energy == 0i64 && d.flags == 0u16 && d.fluid_mb == 0i32
+        && d.selected_tier == 0u8 && d.sub_a == 0u8 && d.sub_b == 0u8
+        && d.backpack_id == 0u64 && d.ore_tag == 0u64
+}
+
+@overflow(wrap)
+@budget(max_heap_allocs: 0)
+priv fn i32_bits(v: i32) -> u32 { v.to_u32() }
+
+@overflow(wrap)
+@budget(max_heap_allocs: 0)
+priv fn u32_i32(v: u32) -> i32 { v.to_i32() }
+
+@overflow(wrap)
+@budget(max_heap_allocs: 0)
+priv fn i64_bits(v: i64) -> u64 { v.to_u64() }
+
+@overflow(wrap)
+@budget(max_heap_allocs: 0)
+priv fn u64_i64(v: u64) -> i64 { v.to_i64() }
+
+/// Reads a signed LE `i32` from `buf` at `off`.
+@budget(max_heap_allocs: 0)
+pub fn pkt_get_i32(buf: [u8], off: u64) -> i32 {
+    u32_i32(wire.get_u32_le(buf, off))
+}
+
+/// Writes a signed LE `i32` into `buf` at `off`.
+@budget(max_heap_allocs: 0)
+pub fn pkt_put_i32(mut buf: [u8], off: u64, v: i32) {
+    wire.put_u32_le(mut buf, off, i32_bits(v))
+}
+
+priv fn push_side_io(mut b: std.bytes.Bytes, io: SideIo) {
+    let i: u64 = 0u64
+    while i < 6u64 { b.push_byte(io.item_in[i]); i += 1u64 }
+    i = 0u64
+    while i < 6u64 { b.push_byte(io.item_out[i]); i += 1u64 }
+    i = 0u64
+    while i < 6u64 { b.push_byte(io.fluid_in[i]); i += 1u64 }
+    i = 0u64
+    while i < 6u64 { b.push_byte(io.fluid_out[i]); i += 1u64 }
+}
+
+priv fn read_side_io(raw: [u8], mut pos: u64) -> Option<SideIo> {
+    if raw.len() - pos < 24u64 { return .None }
+    let io: SideIo = side_io_default()
+    let i: u64 = 0u64
+    while i < 6u64 { io.item_in[i] = raw[pos + i] & 3u8; i += 1u64 }
+    i = 0u64
+    while i < 6u64 { io.item_out[i] = raw[pos + 6u64 + i] & 3u8; i += 1u64 }
+    i = 0u64
+    while i < 6u64 { io.fluid_in[i] = raw[pos + 12u64 + i] & 3u8; i += 1u64 }
+    i = 0u64
+    while i < 6u64 { io.fluid_out[i] = raw[pos + 18u64 + i] & 3u8; i += 1u64 }
+    pos += 24u64
+    .Some(io)
+}
+
+/// Encodes `IfItemData` into a compact versioned `IFD1` byte vector.
+pub fn encode_item_data(d: IfItemData) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+    b.push_u32_le(ITEM_MAGIC)
+    b.push_u16_le(d.flags)
+    b.push_u64_le(i64_bits(if d.energy < 0i64 { 0i64 } else { d.energy }))
+    b.push_u32_le(i32_bits(if d.fluid_mb < 0i32 { 0i32 } else { d.fluid_mb }))
+    b.push_byte(d.selected_tier)
+    b.push_byte(d.sub_a)
+    b.push_byte(d.sub_b)
+    b.push_u64_le(d.backpack_id)
+    b.push_u64_le(d.ore_tag)
+    if (d.flags & IFF_HAS_MOB) != 0u16 {
+        b.push_u64_le(d.mob_type)
+        b.push_u32_le(i32_bits(d.mob_hp))
+        b.push_u32_le(i32_bits(d.mob_max_hp))
+        let nb: Vec<u8> = std.bytes.of_str(d.mob_name)
+        let nl: u64 = if nb.len() > MAX_NAME_BYTES { MAX_NAME_BYTES } else { nb.len() }
+        b.push_u16_le(nl.to_u16())
+        b.push_bytes(nb.view_of()[0u64..nl])
+    }
+    if (d.flags & IFF_HAS_SIM) != 0u16 {
+        b.push_u64_le(d.sim_crop)
+        b.push_u64_le(d.sim_out)
+        b.push_u64_le(i64_bits(d.sim_execs))
+    }
+    if (d.flags & IFF_HAS_SETTINGS) != 0u16 {
+        b.push_byte(d.set_rs)
+        let i: u64 = 0u64
+        while i < 5u64 { b.push_byte(d.set_modes[i]); i += 1u64 }
+        b.push_u32_le(i32_bits(d.set_aux))
+        push_side_io(mut b, d.set_io)
+    }
+    if (d.flags & IFF_HAS_FLUIDS) != 0u16 {
+        b.push_u64_le(d.fa_hash)
+        b.push_u32_le(i32_bits(d.fa_mb))
+        b.push_u64_le(d.fa_ore)
+        b.push_u64_le(d.fb_hash)
+        b.push_u32_le(i32_bits(d.fb_mb))
+        b.push_u64_le(d.fb_ore)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Decodes `IFD1` bytes, failing closed on any truncation or bad magic.
+pub fn decode_item_data(raw: [u8]) -> Option<IfItemData> {
+    if raw.len() < 37u64 { return .None }
+    if wire.get_u32_le(raw, 0u64) != ITEM_MAGIC { return .None }
+    let d: IfItemData = item_data_default()
+    d.flags = wire.get_u16_le(raw, 4u64)
+    let ev: i64 = u64_i64(wire.get_u64_le(raw, 6u64))
+    d.energy = if ev < 0i64 { 0i64 } else { ev }
+    let fv: i32 = u32_i32(wire.get_u32_le(raw, 14u64))
+    d.fluid_mb = if fv < 0i32 { 0i32 } else { fv }
+    d.selected_tier = if raw[18u64] > TIER_ARTIFACT { TIER_ARTIFACT } else { raw[18u64] }
+    d.sub_a = raw[19u64]
+    d.sub_b = raw[20u64]
+    d.backpack_id = wire.get_u64_le(raw, 21u64)
+    d.ore_tag = wire.get_u64_le(raw, 29u64)
+    let pos: u64 = 37u64
+    if (d.flags & IFF_HAS_MOB) != 0u16 {
+        if raw.len() - pos < 18u64 { return .None }
+        d.mob_type = wire.get_u64_le(raw, pos)
+        d.mob_hp = clamp_i32(u32_i32(wire.get_u32_le(raw, pos + 8u64)), 1i32, 100_000i32)
+        d.mob_max_hp = clamp_i32(u32_i32(wire.get_u32_le(raw, pos + 12u64)), 1i32, 100_000i32)
+        let nl: u64 = wire.get_u16_le(raw, pos + 16u64).to_u64()
+        pos += 18u64
+        if nl > MAX_NAME_BYTES || raw.len() - pos < nl { return .None }
+        if nl > 0u64 {
+            let .Ok { value: nm } = (try std.text.from_utf8_slice(raw[pos..(pos + nl)])) else { return .None }
+            d.mob_name = move nm
+        }
+        pos += nl
+    }
+    if (d.flags & IFF_HAS_SIM) != 0u16 {
+        if raw.len() - pos < 24u64 { return .None }
+        d.sim_crop = wire.get_u64_le(raw, pos)
+        d.sim_out = wire.get_u64_le(raw, pos + 8u64)
+        let ex: i64 = u64_i64(wire.get_u64_le(raw, pos + 16u64))
+        d.sim_execs = if ex < 0i64 { 0i64 } else { ex }
+        pos += 24u64
+    }
+    if (d.flags & IFF_HAS_SETTINGS) != 0u16 {
+        if raw.len() - pos < 10u64 { return .None }
+        d.set_rs = raw[pos] & 3u8
+        let i: u64 = 0u64
+        while i < 5u64 { d.set_modes[i] = raw[pos + 1u64 + i]; i += 1u64 }
+        d.set_aux = u32_i32(wire.get_u32_le(raw, pos + 6u64))
+        pos += 10u64
+        let .Some(io) = read_side_io(raw, mut pos) else { return .None }
+        d.set_io = io
+    }
+    if (d.flags & IFF_HAS_FLUIDS) != 0u16 {
+        if raw.len() - pos < 40u64 { return .None }
+        d.fa_hash = wire.get_u64_le(raw, pos)
+        d.fa_mb = clamp_i32(u32_i32(wire.get_u32_le(raw, pos + 8u64)), 0i32, 1_000_000i32)
+        d.fa_ore = wire.get_u64_le(raw, pos + 12u64)
+        d.fb_hash = wire.get_u64_le(raw, pos + 20u64)
+        d.fb_mb = clamp_i32(u32_i32(wire.get_u32_le(raw, pos + 28u64)), 0i32, 1_000_000i32)
+        d.fb_ore = wire.get_u64_le(raw, pos + 32u64)
+        pos += 40u64
+    }
+    .Some(move d)
+}
+
+/// Reads `IfItemData` from canonical `MCP1` bytes (also honors cross-mod `marrow:energy`).
+pub fn read_item_data_from_mcp1(raw: [u8]) -> IfItemData {
+    if raw.is_empty() || component.is_empty_canonical_patch(raw) { return item_data_default() }
+    let .Some(unwrapped) = component.unwrap_host_custom_data_mcp1(raw) else { return item_data_default() }
+    let .Some(patch) = component.decode_patch(unwrapped.view_of()) else { return item_data_default() }
+    let d: IfItemData = if patch.get_payload(COMP_KEY_IF_DATA) is .Some(dp) {
+        decode_item_data(dp) ?? item_data_default()
+    } else {
+        item_data_default()
+    }
+    if patch.get_payload(component.KEY_ENERGY) is .Some(ep) {
+        if component.decode_energy_i64(ep) is .Some(ev) {
+            d.energy = if ev < 0i64 { 0i64 } else { ev }
+        }
+    }
+    d
+}
+
+/// Writes `d` onto `base_raw` as an unwrapped canonical `MCP1` patch.
+/// `bar_permille`: `0..=1000` when `write_bar` is `true`.
+pub fn write_item_data_to_mcp1(base_raw: [u8], d: IfItemData, write_energy: bool, write_bar: bool, bar_permille: u32, bar_rgb: u32) -> Option<Vec<u8>> {
+    let patch: component.ComponentPatch = if base_raw.is_empty() || component.is_empty_canonical_patch(base_raw) {
+        component.ComponentPatch.new()
+    } else {
+        let .Some(unwrapped) = component.unwrap_host_custom_data_mcp1(base_raw) else { return .None }
+        let .Some(p) = component.decode_patch(unwrapped.view_of()) else { return .None }
+        p
+    }
+    if item_data_is_empty(d) {
+        let _ = patch.clear_key(COMP_KEY_IF_DATA)
+    } else {
+        let enc: Vec<u8> = encode_item_data(d)
+        patch.set_key(COMP_KEY_IF_DATA, enc.view_of())
+    }
+    if write_energy {
+        let ev: i64 = if d.energy < 0i64 { 0i64 } else { d.energy }
+        let ep: Vec<u8> = component.encode_energy_i64(ev)
+        patch.set_key(component.KEY_ENERGY, ep.view_of())
+    }
+    if write_bar {
+        let pm: u32 = if bar_permille > 1000u32 { 1000u32 } else { bar_permille }
+        let b4: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut b4, 0u64, pm)
+        patch.set_key(COMP_KEY_IF_BAR, b4)
+        let w: u8 = ((pm * 13u32 + 500u32) / 1000u32).to_u8()
+        let bp: [u8; 5] = component.encode_bar_payload(w, bar_rgb)
+        patch.set_key(component.KEY_BAR, bp)
+    }
+    if patch.is_empty() { return .Some(component.empty_patch_bytes()) }
+    component.encode_patch_checked(patch)
+}
+
+/// Reads full canonical `MCP1` bytes for `meta_id` from the live host.
+pub fn read_host_mcp1(meta_id: u32) -> Option<Vec<u8>> needs { marrow.WorldRead } {
+    if meta_id == component.META_ID_EMPTY { return .Some(component.empty_patch_bytes()) }
+    if meta_id == marrow.META_ID_INVALID { return .None }
+    let sbuf: [u8; 1024] = [0u8; 1024]
+    let n: i64 = marrow.WorldRead.component_read(meta_id, 0u64, mut sbuf)
+    if n <= 0i64 || n.to_u64() > component.MAX_PATCH_BYTES { return .None }
+    let need: u64 = n.to_u64()
+    if need <= 1024u64 {
+        let out: Vec<u8> = Vec.with_capacity<u8>(need)
+        let i: u64 = 0u64
+        while i < need { out.push(sbuf[i]); i += 1u64 }
+        return .Some(move out)
+    }
+    let big: Vec<u8> = Vec.with_capacity<u8>(need)
+    let j: u64 = 0u64
+    while j < need { big.push(0u8); j += 1u64 }
+    let n2: i64 = marrow.WorldRead.component_read(meta_id, 0u64, mut big.items.slice_mut(0u64, need))
+    if n2 != n { return .None }
+    .Some(move big)
+}
+
+/// Reads `IfItemData` from a live `meta_id`.
+pub fn read_item_data(meta_id: u32) -> IfItemData needs { marrow.WorldRead } {
+    if meta_id == 0u32 || meta_id == marrow.META_ID_INVALID { return item_data_default() }
+    let .Some(raw) = read_host_mcp1(meta_id) else { return item_data_default() }
+    read_item_data_from_mcp1(raw.view_of())
+}
+
+/// Writes `IfItemData` onto `base_meta_id` and returns the new interned `meta_id`.
+pub fn write_item_data(base_meta_id: u32, d: IfItemData, write_energy: bool, write_bar: bool, bar_permille: u32, bar_rgb: u32) -> Option<u32> needs { marrow.WorldRead, marrow.WorldWrite } {
+    let base_raw: Vec<u8> = read_host_mcp1(base_meta_id) ?? component.empty_patch_bytes()
+    let .Some(next) = write_item_data_to_mcp1(base_raw.view_of(), d, write_energy, write_bar, bar_permille, bar_rgb) else { return .None }
+    if component.is_empty_canonical_patch(next.view_of()) {
+        return .Some(component.META_ID_EMPTY)
+    }
+    let mid: u32 = marrow.WorldWrite.component_merge(component.META_ID_EMPTY, next.view_of())
+    if mid == marrow.META_ID_INVALID { return .None }
+    .Some(mid)
+}
+
+/// Writes an Infinity item's `IfItemData` plus `marrow:energy`, `industrialforegoing:bar`, and vanilla `custom_model_data` tier tint.
+pub fn write_infinity_meta(base_meta_id: u32, d: IfItemData) -> Option<u32> needs { marrow.WorldRead, marrow.WorldWrite } {
+    let unlocked: u8 = infinity_tier_for_power(d.energy)
+    let rgb: u32 = infinity_tier_rgb(unlocked)
+    let pm: u32 = infinity_bar_permille(d.energy)
+    let .Some(mid) = write_item_data(base_meta_id, d, true, true, pm, rgb) else { return .None }
+    // Merge vanilla `minecraft:custom_model_data` color for live 26.4.1 `items/infinity_*.json` tinting.
+    let snbt: str = "{\"minecraft:custom_model_data\":{colors:[${rgb}]}}"
+    let tinted: u32 = marrow.WorldWrite.component_intern_snbt(mid, marrow.SNBT_ITEM_COMPONENTS, snbt)
+    // Fail-closed: only adopt `tinted` if the host preserved our `MCP1` payload (see GAP-MA-07 for SimHost).
+    if tinted != marrow.META_ID_INVALID && tinted != 0u32 {
+        let chk: IfItemData = read_item_data(tinted)
+        if chk.energy == d.energy && chk.backpack_id == d.backpack_id && chk.flags == d.flags { return .Some(tinted) }
+    }
+    .Some(mid)
+}
+
+/// Writes a Meat Feeder's `IfItemData` and fill bar.
+pub fn write_meat_feeder_meta(base_meta_id: u32, d: IfItemData) -> Option<u32> needs { marrow.WorldRead, marrow.WorldWrite } {
+    let mb: i32 = clamp_i32(d.fluid_mb, 0i32, MEAT_FEEDER_CAP)
+    let pm: u32 = ((mb.to_i64() * 1000i64) / MEAT_FEEDER_CAP.to_i64()).to_u32()
+    write_item_data(base_meta_id, d, false, true, pm, 0x9E_4A3Bu32)
+}
+
+// --- Network packet codecs ---
+
+/// Encodes `C2S_SLOT_CLICK` (8 bytes).
+@budget(max_heap_allocs: 0)
+pub fn enc_c2s_slot_click(sid: u16, zone: u8, slot: u16, action: u8, arg: u8) -> [u8; 8] {
+    let p: [u8; 8] = [0u8; 8]
+    p[0u64] = C2S_SLOT_CLICK
+    wire.put_u16_le(mut p, 1u64, sid)
+    p[3u64] = zone
+    wire.put_u16_le(mut p, 4u64, slot)
+    p[6u64] = action
+    p[7u64] = arg
+    p
+}
+
+/// Encodes `C2S_BUTTON` (9 bytes).
+@budget(max_heap_allocs: 0)
+pub fn enc_c2s_button(sid: u16, btn: u16, val: i32) -> [u8; 9] {
+    let p: [u8; 9] = [0u8; 9]
+    p[0u64] = C2S_BUTTON
+    wire.put_u16_le(mut p, 1u64, sid)
+    wire.put_u16_le(mut p, 3u64, btn)
+    pkt_put_i32(mut p, 5u64, val)
+    p
+}
+
+/// Encodes `S2C_OPEN_SCREEN` (38 bytes).
+@budget(max_heap_allocs: 0)
+pub fn enc_s2c_open_screen(sid: u16, pos: BlockCoord, face: u8, item_slot: u16, item_hash: u64, bp_id: u64) -> [u8; 38] {
+    let p: [u8; 38] = [0u8; 38]
+    p[0u64] = S2C_OPEN_SCREEN
+    wire.put_u16_le(mut p, 1u64, sid)
+    pkt_put_i32(mut p, 3u64, pos.dim)
+    pkt_put_i32(mut p, 7u64, pos.x)
+    pkt_put_i32(mut p, 11u64, pos.y)
+    pkt_put_i32(mut p, 15u64, pos.z)
+    p[19u64] = face
+    wire.put_u16_le(mut p, 20u64, item_slot)
+    wire.put_u64_le(mut p, 22u64, item_hash)
+    wire.put_u64_le(mut p, 30u64, bp_id)
+    p
+}
+
+// --- `IFW1` World Save / Load Codec ---
+
+priv fn push_coord(mut b: std.bytes.Bytes, c: BlockCoord) {
+    b.push_u32_le(i32_bits(c.dim))
+    b.push_u32_le(i32_bits(c.x))
+    b.push_u32_le(i32_bits(c.y))
+    b.push_u32_le(i32_bits(c.z))
+}
+
+priv fn read_coord(raw: [u8], mut pos: u64) -> Option<BlockCoord> {
+    if raw.len() - pos < 16u64 { return .None }
+    let c: BlockCoord = BlockCoord {
+        dim: u32_i32(wire.get_u32_le(raw, pos)),
+        x: u32_i32(wire.get_u32_le(raw, pos + 4u64)),
+        y: u32_i32(wire.get_u32_le(raw, pos + 8u64)),
+        z: u32_i32(wire.get_u32_le(raw, pos + 12u64)),
+    }
+    pos += 16u64
+    .Some(c)
+}
+
+priv fn push_stack(mut b: std.bytes.Bytes, s: IfStack) {
+    if stack_is_empty(s) {
+        b.push_u64_le(0u64)
+        return
+    }
+    b.push_u64_le(s.item_hash)
+    b.push_u32_le(i32_bits(s.count))
+    b.push_u32_le(s.meta_id)
+}
+
+priv fn read_stack(raw: [u8], mut pos: u64) -> Option<IfStack> {
+    if raw.len() - pos < 8u64 { return .None }
+    let h: u64 = wire.get_u64_le(raw, pos)
+    pos += 8u64
+    if h == 0u64 { return .Some(stack_empty()) }
+    if raw.len() - pos < 8u64 { return .None }
+    let cnt: i32 = u32_i32(wire.get_u32_le(raw, pos))
+    let mid: u32 = wire.get_u32_le(raw, pos + 4u64)
+    pos += 8u64
+    if cnt <= 0i32 || mid == marrow.META_ID_INVALID { return .None }
+    .Some(stack_new(h, cnt, mid))
+}
+
+priv fn push_tank(mut b: std.bytes.Bytes, t: IfTank) {
+    b.push_u64_le(if t.amount > 0i32 { t.fluid_hash } else { 0u64 })
+    b.push_u32_le(i32_bits(if t.amount > 0i32 { t.amount } else { 0i32 }))
+    b.push_u64_le(if t.amount > 0i32 { t.ore_tag } else { 0u64 })
+}
+
+priv fn read_tank(raw: [u8], mut pos: u64, cap: i32) -> Option<IfTank> {
+    if raw.len() - pos < 20u64 { return .None }
+    let fh: u64 = wire.get_u64_le(raw, pos)
+    let amt: i32 = u32_i32(wire.get_u32_le(raw, pos + 8u64))
+    let ot: u64 = wire.get_u64_le(raw, pos + 12u64)
+    pos += 20u64
+    if amt < 0i32 { return .None }
+    let t: IfTank = tank_new(cap)
+    if fh != 0u64 && amt > 0i32 && cap > 0i32 {
+        let _ = tank_fill_tagged(mut t, fh, ot, amt, false)
+    }
+    .Some(t)
+}
+
+/// Encodes all persistent world state into a versioned `IFW1` blob.
+pub fn encode_world_save(st: LiveState) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64 + st.machines.len() * 256u64)
+    b.push_u32_le(SAVE_MAGIC)
+    b.push_u16_le(SAVE_VERSION)
+    b.push_u64_le(st.next_backpack_id)
+    b.push_u64_le(st.server_tick)
+    b.push_u32_le(st.machines.len().to_u32())
+    let mi: u64 = 0u64
+    while mi < st.machines.len() {
+        let m: view MachineNode = st.machines[mi]
+        push_coord(mut b, m.pos)
+        b.push_byte(m.kind)
+        b.push_byte(m.facing)
+        b.push_byte(m.rs_mode)
+        let bf: u8 = (if m.rs_prev { 1u8 } else { 0u8 })
+            | (if m.locked { 2u8 } else { 0u8 })
+            | (if m.show_area { 4u8 } else { 0u8 })
+            | (if m.show_particles { 8u8 } else { 0u8 })
+            | (if m.has_target { 16u8 } else { 0u8 })
+        b.push_byte(bf)
+        b.push_u64_le(i64_bits(m.energy))
+        b.push_u32_le(i32_bits(m.progress))
+        b.push_u32_le(i32_bits(m.max_progress))
+        b.push_u64_le(i64_bits(m.gen_rate))
+        push_tank(mut b, m.tank_a)
+        push_tank(mut b, m.tank_b)
+        push_tank(mut b, m.tank_c)
+        let si: u64 = 0u64
+        while si < MAX_SLOTS { push_stack(mut b, m.slots[si]); si += 1u64 }
+        let ai: u64 = 0u64
+        while ai < MAX_ADDONS { push_stack(mut b, m.addons[ai]); ai += 1u64 }
+        let li: u64 = 0u64
+        while li < 9u64 { b.push_u64_le(m.lock_hashes[li]); li += 1u64 }
+        push_side_io(mut b, m.side_io)
+        // Encode only present face attachments via a 6-bit mask
+        let fmask: u8 = 0u8
+        let fi: u64 = 0u64
+        while fi < 6u64 {
+            if m.faces[fi].kind != 0u8 { fmask = fmask | (1u8 << fi.to_u8()) }
+            fi += 1u64
+        }
+        b.push_byte(fmask)
+        fi = 0u64
+        while fi < 6u64 {
+            if m.faces[fi].kind != 0u8 {
+                let fa: FaceAttach = m.faces[fi]
+                b.push_byte(fa.kind)
+                b.push_byte(fa.action)
+                b.push_u32_le(i32_bits(fa.param))
+                b.push_byte(if fa.filter.whitelist { 1u8 } else { 0u8 })
+                let k: u64 = 0u64
+                while k < 8u64 { b.push_u64_le(fa.filter.entries[k]); k += 1u64 }
+            }
+            fi += 1u64
+        }
+        b.push_byte(m.mode_a)
+        b.push_byte(m.mode_b)
+        b.push_byte(m.mode_c)
+        b.push_byte(m.mode_d)
+        b.push_byte(m.mode_e)
+        b.push_u32_le(i32_bits(m.aux_i32))
+        b.push_u32_le(i32_bits(m.bars[0u64]))
+        b.push_u32_le(i32_bits(m.bars[1u64]))
+        b.push_u32_le(i32_bits(m.bars[2u64]))
+        push_coord(mut b, m.target)
+        b.push_u32_le(m.cursor)
+        b.push_u64_le(m.backpack_id)
+        b.push_u32_le(m.backpack_meta)
+        mi += 1u64
+    }
+    b.push_u32_le(st.backpacks.len().to_u32())
+    let bi: u64 = 0u64
+    while bi < st.backpacks.len() {
+        let bp: view BackpackData = st.backpacks[bi]
+        b.push_u64_le(bp.id)
+        b.push_byte(bp.tier)
+        b.push_byte(if bp.magnet { 1u8 } else { 0u8 })
+        b.push_byte(bp.pickup_mode)
+        let s: u64 = 0u64
+        while s < BACKPACK_SLOTS { push_stack(mut b, bp.slots[s]); s += 1u64 }
+        bi += 1u64
+    }
+    b.push_u32_le(st.nukes.len().to_u32())
+    let ni: u64 = 0u64
+    while ni < st.nukes.len() {
+        let nk: NukeNode = st.nukes[ni]
+        push_coord(mut b, nk.pos)
+        b.push_u32_le(i32_bits(nk.radius))
+        b.push_byte(nk.state)
+        b.push_u32_le(i32_bits(nk.ticks))
+        b.push_u32_le(i32_bits(nk.shell_r))
+        b.push_u32_le(nk.meta_id)
+        b.push_byte(nk.tier)
+        ni += 1u64
+    }
+    b.push_u32_le(st.extractions.len().to_u32())
+    let ei: u64 = 0u64
+    while ei < st.extractions.len() {
+        let ex: ExtractionProgress = st.extractions[ei]
+        push_coord(mut b, ex.pos)
+        b.push_u64_le(ex.block_hash)
+        b.push_byte(ex.stage)
+        ei += 1u64
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Decodes an `IFW1` blob atomically into `st` (leaves `st` untouched and returns `false` on any error).
+pub fn decode_world_save(raw: [u8], mut st: LiveState) -> bool {
+    if raw.len() < 26u64 { return false }
+    if wire.get_u32_le(raw, 0u64) != SAVE_MAGIC { return false }
+    if wire.get_u16_le(raw, 4u64) != SAVE_VERSION { return false }
+    let next_bp: u64 = wire.get_u64_le(raw, 6u64)
+    let saved_tick: u64 = wire.get_u64_le(raw, 14u64)
+    let mcnt: u32 = wire.get_u32_le(raw, 22u64)
+    if mcnt > MAX_SAVE_MACHINES || next_bp == 0u64 { return false }
+    let pos: u64 = 26u64
+
+    let machines: Vec<MachineNode> = Vec.with_capacity<MachineNode>(mcnt.to_u64())
+    let mi: u32 = 0u32
+    while mi < mcnt {
+        let .Some(coord) = read_coord(raw, mut pos) else { return false }
+        if raw.len() - pos < 28u64 { return false }
+        let kind: u8 = raw[pos]
+        let facing: u8 = raw[pos + 1u64]
+        let rs_mode: u8 = raw[pos + 2u64]
+        let bf: u8 = raw[pos + 3u64]
+        if kind == MK_NONE || kind > MK_MAX || facing > 5u8 || rs_mode > 3u8 { return false }
+        let m: MachineNode = machine_node_new(coord, kind, facing, st.cfg)
+        m.rs_mode = rs_mode
+        m.rs_prev = (bf & 1u8) != 0u8
+        m.locked = (bf & 2u8) != 0u8
+        m.show_area = (bf & 4u8) != 0u8
+        m.show_particles = (bf & 8u8) != 0u8
+        m.has_target = (bf & 16u8) != 0u8
+        m.energy = clamp_i64(u64_i64(wire.get_u64_le(raw, pos + 4u64)), 0i64, m.energy_cap)
+        m.progress = clamp_i32(u32_i32(wire.get_u32_le(raw, pos + 12u64)), 0i32, 10_000_000i32)
+        let mp: i32 = u32_i32(wire.get_u32_le(raw, pos + 16u64))
+        m.max_progress = if mp < 1i32 { 1i32 } else if mp > 10_000_000i32 { 10_000_000i32 } else { mp }
+        m.gen_rate = clamp_i64(u64_i64(wire.get_u64_le(raw, pos + 20u64)), 0i64, 100_000_000i64)
+        pos += 28u64
+        let sp: MachineSpec = machine_spec(kind)
+        let .Some(ta) = read_tank(raw, mut pos, sp.tank_a_cap) else { return false }
+        let .Some(tb) = read_tank(raw, mut pos, sp.tank_b_cap) else { return false }
+        let .Some(tc) = read_tank(raw, mut pos, sp.tank_c_cap) else { return false }
+        m.tank_a = ta; m.tank_b = tb; m.tank_c = tc
+        let si: u64 = 0u64
+        while si < MAX_SLOTS {
+            let .Some(sk) = read_stack(raw, mut pos) else { return false }
+            m.slots[si] = sk
+            si += 1u64
+        }
+        let ai: u64 = 0u64
+        while ai < MAX_ADDONS {
+            let .Some(ak) = read_stack(raw, mut pos) else { return false }
+            m.addons[ai] = ak
+            ai += 1u64
+        }
+        if raw.len() - pos < 72u64 { return false }
+        let li: u64 = 0u64
+        while li < 9u64 { m.lock_hashes[li] = wire.get_u64_le(raw, pos + li * 8u64); li += 1u64 }
+        pos += 72u64
+        let .Some(io) = read_side_io(raw, mut pos) else { return false }
+        m.side_io = io
+        if raw.len() - pos < 1u64 { return false }
+        let fmask: u8 = raw[pos]
+        pos += 1u64
+        let fi: u64 = 0u64
+        while fi < 6u64 {
+            if (fmask & (1u8 << fi.to_u8())) != 0u8 {
+                if raw.len() - pos < 71u64 { return false }
+                let fa: FaceAttach = face_attach_empty()
+                fa.kind = raw[pos]
+                fa.action = raw[pos + 1u64]
+                fa.param = u32_i32(wire.get_u32_le(raw, pos + 2u64))
+                fa.filter.whitelist = raw[pos + 6u64] != 0u8
+                let k: u64 = 0u64
+                while k < 8u64 { fa.filter.entries[k] = wire.get_u64_le(raw, pos + 7u64 + k * 8u64); k += 1u64 }
+                pos += 71u64
+                m.faces[fi] = fa
+            }
+            fi += 1u64
+        }
+        if raw.len() - pos < 21u64 { return false }
+        m.mode_a = raw[pos]
+        m.mode_b = raw[pos + 1u64]
+        m.mode_c = raw[pos + 2u64]
+        m.mode_d = raw[pos + 3u64]
+        m.mode_e = raw[pos + 4u64]
+        m.aux_i32 = u32_i32(wire.get_u32_le(raw, pos + 5u64))
+        m.bars[0u64] = u32_i32(wire.get_u32_le(raw, pos + 9u64))
+        m.bars[1u64] = u32_i32(wire.get_u32_le(raw, pos + 13u64))
+        m.bars[2u64] = u32_i32(wire.get_u32_le(raw, pos + 17u64))
+        pos += 21u64
+        let .Some(tgt) = read_coord(raw, mut pos) else { return false }
+        m.target = tgt
+        if raw.len() - pos < 16u64 { return false }
+        m.cursor = wire.get_u32_le(raw, pos)
+        m.backpack_id = wire.get_u64_le(raw, pos + 4u64)
+        m.backpack_meta = wire.get_u32_le(raw, pos + 12u64)
+        pos += 16u64
+        machines.push(move m)
+        mi += 1u32
+    }
+
+    if raw.len() - pos < 4u64 { return false }
+    let bcnt: u32 = wire.get_u32_le(raw, pos); pos += 4u64
+    if bcnt > MAX_SAVE_BACKPACKS { return false }
+    let backpacks: Vec<BackpackData> = Vec.with_capacity<BackpackData>(bcnt.to_u64())
+    let bi: u32 = 0u32
+    while bi < bcnt {
+        if raw.len() - pos < 11u64 { return false }
+        let id: u64 = wire.get_u64_le(raw, pos)
+        if id == 0u64 { return false }
+        let bp: BackpackData = backpack_data_new(id)
+        bp.tier = if raw[pos + 8u64] > TIER_ARTIFACT { TIER_ARTIFACT } else { raw[pos + 8u64] }
+        bp.magnet = raw[pos + 9u64] != 0u8
+        bp.pickup_mode = if raw[pos + 10u64] > 2u8 { 0u8 } else { raw[pos + 10u64] }
+        pos += 11u64
+        let s: u64 = 0u64
+        while s < BACKPACK_SLOTS {
+            let .Some(sk) = read_stack(raw, mut pos) else { return false }
+            bp.slots[s] = sk
+            s += 1u64
+        }
+        backpacks.push(move bp)
+        bi += 1u32
+    }
+
+    if raw.len() - pos < 4u64 { return false }
+    let ncnt: u32 = wire.get_u32_le(raw, pos); pos += 4u64
+    if ncnt > MAX_SAVE_NUKES { return false }
+    let nukes: Vec<NukeNode> = Vec.with_capacity<NukeNode>(ncnt.to_u64())
+    let ni: u32 = 0u32
+    while ni < ncnt {
+        let .Some(nc) = read_coord(raw, mut pos) else { return false }
+        if raw.len() - pos < 18u64 { return false }
+        let rad: i32 = clamp_i32(u32_i32(wire.get_u32_le(raw, pos)), 1i32, 64i32)
+        let nst: u8 = raw[pos + 4u64]
+        if nst > 2u8 { return false }
+        let nt: i32 = clamp_i32(u32_i32(wire.get_u32_le(raw, pos + 5u64)), 0i32, 100_000i32)
+        let sr: i32 = clamp_i32(u32_i32(wire.get_u32_le(raw, pos + 9u64)), 0i32, 64i32)
+        let nmid: u32 = wire.get_u32_le(raw, pos + 13u64)
+        let ntier: u8 = if raw[pos + 17u64] > TIER_ARTIFACT { TIER_ARTIFACT } else { raw[pos + 17u64] }
+        pos += 18u64
+        nukes.push(NukeNode { entity_bits: 0u64, pos: nc, radius: rad, state: nst, ticks: nt, shell_r: sr, meta_id: nmid, tier: ntier })
+        ni += 1u32
+    }
+
+    if raw.len() - pos < 4u64 { return false }
+    let ecnt: u32 = wire.get_u32_le(raw, pos); pos += 4u64
+    if ecnt > MAX_SAVE_EXTRACTIONS { return false }
+    let extractions: Vec<ExtractionProgress> = Vec.with_capacity<ExtractionProgress>(ecnt.to_u64())
+    let ei: u32 = 0u32
+    while ei < ecnt {
+        let .Some(ec) = read_coord(raw, mut pos) else { return false }
+        if raw.len() - pos < 9u64 { return false }
+        let bh: u64 = wire.get_u64_le(raw, pos)
+        let stg: u8 = raw[pos + 8u64]
+        pos += 9u64
+        if stg <= 9u8 {
+            extractions.push(ExtractionProgress { pos: ec, block_hash: bh, stage: stg })
+        }
+        ei += 1u32
+    }
+    if pos != raw.len() { return false }
+
+    st.next_backpack_id = next_bp
+    st.server_tick = saved_tick
+    st.machines = move machines
+    st.backpacks = move backpacks
+    st.nukes = move nukes
+    st.extractions = move extractions
+    true
+}

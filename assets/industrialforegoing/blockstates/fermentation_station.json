@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "facing=east": {
+      "model": "industrialforegoing:block/fermentation_station",
+      "y": 90
+    },
+    "facing=north": {
+      "model": "industrialforegoing:block/fermentation_station"
+    },
+    "facing=south": {
+      "model": "industrialforegoing:block/fermentation_station",
+      "y": 180
+    },
+    "facing=west": {
+      "model": "industrialforegoing:block/fermentation_station",
+      "y": 270
+    }
+  }
+}

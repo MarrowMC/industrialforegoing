@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "i": "#c:ingots/iron",
+    "p": "#c:plastics",
+    "r": "minecraft:redstone"
+  },
+  "pattern": [
+    "ppp",
+    "iri",
+    "ppp"
+  ],
+  "result": {
+    "count": 6,
+    "id": "industrialforegoing:conveyor"
+  }
+}

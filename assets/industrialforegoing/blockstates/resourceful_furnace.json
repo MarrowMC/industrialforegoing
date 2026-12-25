@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "facing=east": {
+      "model": "industrialforegoing:block/resourceful_furnace",
+      "y": 90
+    },
+    "facing=north": {
+      "model": "industrialforegoing:block/resourceful_furnace"
+    },
+    "facing=south": {
+      "model": "industrialforegoing:block/resourceful_furnace",
+      "y": 180
+    },
+    "facing=west": {
+      "model": "industrialforegoing:block/resourceful_furnace",
+      "y": 270
+    }
+  }
+}

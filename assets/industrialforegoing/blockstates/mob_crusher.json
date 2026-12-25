@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "facing=east": {
+      "model": "industrialforegoing:block/mob_crusher",
+      "y": 90
+    },
+    "facing=north": {
+      "model": "industrialforegoing:block/mob_crusher"
+    },
+    "facing=south": {
+      "model": "industrialforegoing:block/mob_crusher",
+      "y": 180
+    },
+    "facing=west": {
+      "model": "industrialforegoing:block/mob_crusher",
+      "y": 270
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "facing=east": {
+      "model": "industrialforegoing:block/stasis_chamber",
+      "y": 90
+    },
+    "facing=north": {
+      "model": "industrialforegoing:block/stasis_chamber"
+    },
+    "facing=south": {
+      "model": "industrialforegoing:block/stasis_chamber",
+      "y": 180
+    },
+    "facing=west": {
+      "model": "industrialforegoing:block/stasis_chamber",
+      "y": 270
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "facing=east": {
+      "model": "industrialforegoing:block/wither_builder",
+      "y": 90
+    },
+    "facing=north": {
+      "model": "industrialforegoing:block/wither_builder"
+    },
+    "facing=south": {
+      "model": "industrialforegoing:block/wither_builder",
+      "y": 180
+    },
+    "facing=west": {
+      "model": "industrialforegoing:block/wither_builder",
+      "y": 270
+    }
+  }
+}

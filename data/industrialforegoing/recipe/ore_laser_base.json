@@ -1,0 +1,20 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "b": "#c:ores/iron",
+    "f": "minecraft:diamond_pickaxe",
+    "g": "#c:gears/diamond",
+    "m": "#industrialforegoing:machine_frame/advanced",
+    "p": "#c:plastics",
+    "r": "#c:dusts/redstone"
+  },
+  "pattern": [
+    "pfp",
+    "bmb",
+    "grg"
+  ],
+  "result": {
+    "id": "industrialforegoing:ore_laser_base"
+  }
+}

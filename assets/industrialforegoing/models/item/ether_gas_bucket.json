@@ -1,0 +1,7 @@
+{
+  "parent": "minecraft:item/generated",
+  "textures": {
+    "layer0": "minecraft:item/bucket",
+    "layer1": "industrialforegoing:item/ether_gas_bucket_fluid"
+  }
+}
