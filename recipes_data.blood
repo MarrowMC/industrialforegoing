@@ -156,7 +156,7 @@ pub struct RecipeBook {
     pub laser_ore: Vec<LaserOreBand>
     /// All 2 Laser Drill Fluid recipes (`ether_gas` and `lava`).
     pub laser_fluid: Vec<LaserFluidRecipe>
-    /// Vanilla 26.4.1 + IF smelting recipes (used until `GAP-ART-06` `match_cooking` lands).
+    /// Reference vanilla 26.4.1 + IF smelting table (live machines query `WorldRead.match_cooking`).
     pub smelting: Vec<SmeltRecipe>
 }
 
@@ -579,7 +579,7 @@ pub fn builtin_item_tag_has(tag_hash: u64, h: u64) -> bool {
 }
 
 /// Returns vanilla furnace fuel burn time in ticks (`0` if not a fuel).
-/// Arbitrary modded `COOKING_FUEL` items are gated on `GAP-MA-04`.
+/// Reference vanilla fuel burn-time table (live generators query `WorldRead.item_fuel_info`).
 @budget(max_heap_allocs: 0)
 pub fn vanilla_fuel_ticks(h: u64) -> i32 {
     if h == id_h("minecraft:lava_bucket") { return 20000i32 }

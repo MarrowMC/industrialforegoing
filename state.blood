@@ -163,7 +163,7 @@ pub fn machine_node_new(pos: BlockCoord, kind: u8, facing: u8, cfg: IfConfig) ->
         0i32
     }
     let ma: u8 = if kind == MK_MOB_DUPLICATOR && cfg.duplicator_exact_copy { 1u8 } else { 0u8 }
-    let mb: u8 = if kind == MK_CONVEYOR { 15u8 } else { 0u8 }
+    let mb: u8 = 0u8 // Conveyor default = 0 (DyeColor.WHITE, matching upstream ConveyorTile)
     MachineNode {
         pos, kind, facing,
         rs_mode: RS_IGNORED, rs_prev: false,
@@ -316,6 +316,61 @@ pub fn backpack_insert(mut bp: BackpackData, stack: IfStack, simulate: bool) -> 
         j += 1u64
     }
     stack.count - rem
+}
+
+/// Inserts `stack` into `bp` ONLY into slots that already hold a matching item+meta (for `Match` auto-pickup).
+@budget(max_heap_allocs: 0)
+pub fn backpack_insert_matching(mut bp: BackpackData, stack: IfStack, simulate: bool) -> i32 {
+    if stack_is_empty(stack) || stack.item_hash == if_hash("infinity_backpack") { return 0i32 }
+    let cap: i32 = backpack_slot_cap(bp.tier)
+    let rem: i32 = stack.count
+    let i: u64 = 0u64
+    while i < BACKPACK_SLOTS && rem > 0i32 {
+        let cur: IfStack = bp.slots[i]
+        if stack_same(cur, stack) && cur.count < cap {
+            let space: i32 = cap - cur.count
+            let mv: i32 = if rem < space { rem } else { space }
+            if !simulate { bp.slots[i] = stack_new(stack.item_hash, cur.count + mv, stack.meta_id) }
+            rem -= mv
+        }
+        i += 1u64
+    }
+    stack.count - rem
+}
+
+/// Persisted world-drop retry entry so failed `drop_item_ex` calls never void items under fault injection.
+@derive(Copy, Eq)
+pub struct PendingDrop {
+    /// Target block coordinate and dimension.
+    pub pos: BlockCoord
+    /// Undropped item stack (preserving `meta_id`).
+    pub stack: IfStack
+}
+
+/// Cached canonical `MCP1` component patch bytes keyed by session `meta_id` for lossless save/reload.
+pub struct MetaBlob {
+    /// Session-scoped `meta_id`.
+    pub meta_id: u32
+    /// Canonical `MCP1` patch bytes.
+    pub raw: Vec<u8>
+}
+
+/// Transient Stasis Chamber freeze lease so `ENT_CTRL_*` flags are cleared when a mob exits or power stops.
+@derive(Copy, Eq)
+pub struct StasisRec {
+    /// Frozen entity ID bits.
+    pub entity_bits: u64
+    /// Server tick at which the freeze expires unless refreshed.
+    pub expire_tick: u64
+}
+
+/// Transient client-side looping `SoundEvent` voice tracked for an active `infinity_nuke`.
+@derive(Copy, Eq)
+pub struct NukeVoice {
+    /// Non-zero voice ID passed to `Ui.play_client_sound_voice`.
+    pub voice_id: u64
+    /// Nuke state (`1` = charging, `2` = detonating).
+    pub state: u8
 }
 
 /// Active placed `infinity_nuke` entity state.
@@ -496,6 +551,20 @@ pub struct LiveState {
     pub flying: Vec<FlyingItem>
     /// Per-type last-active server tick for the 16 Mycelial generators (world-wide for Mycelial Reactor).
     pub myc_active_until: [u64; 16]
+    /// Persisted retry queue for committed drops whose `drop_item_ex` failed.
+    pub pending_drops: Vec<PendingDrop>
+    /// Cached canonical `MCP1` patches for every stored non-zero `meta_id`.
+    pub meta_cache: Vec<MetaBlob>
+    /// Transient Stasis Chamber frozen-entity leases.
+    pub stasis_frozen: Vec<StasisRec>
+    /// Transient client-side active `infinity_nuke` looping sound voices.
+    pub nuke_voices: Vec<NukeVoice>
+    /// Monotonic revision bumped whenever a dyed conveyor or placed backpack tint changes.
+    pub tint_rev: u64
+    /// Last `tint_rev` applied on the client via `Gpu.set_block_tint_batch`.
+    pub tint_applied_rev: u64
+    /// Whether `industrialforegoing:tool` creative-tab variant stacks have been pushed on this client session.
+    pub creative_tab_seeded: bool
     /// Transient entity IDs killed by `mob_slaughter_factory` (for drop suppression).
     pub slaughter_victims: Vec<u64>
     /// Transient client UI state.
@@ -546,6 +615,13 @@ pub fn live_state_new() -> LiveState {
         sessions: Vec.new<OpenSession>(),
         flying: Vec.new<FlyingItem>(),
         myc_active_until: [0u64; 16],
+        pending_drops: Vec.new<PendingDrop>(),
+        meta_cache: Vec.new<MetaBlob>(),
+        stasis_frozen: Vec.new<StasisRec>(),
+        nuke_voices: Vec.new<NukeVoice>(),
+        tint_rev: 1u64,
+        tint_applied_rev: 0u64,
+        creative_tab_seeded: false,
         slaughter_victims: Vec.new<u64>(),
         ui: client_ui_new(),
         render: render_scratch_new(),
@@ -574,6 +650,10 @@ pub fn clear_transient_state(mut st: LiveState) {
     st.flying.clear()
     st.lava_drinks.clear()
     st.slaughter_victims.clear()
+    st.stasis_frozen.clear()
+    st.nuke_voices.clear()
+    st.tint_rev += 1u64
+    st.creative_tab_seeded = false
     st.ui = client_ui_new()
     st.port_depth = 0u8
     st.in_aoe_break = false

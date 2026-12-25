@@ -120,7 +120,7 @@ pub fn append_if_tooltip_lines(ih: u64, mid: u32, mut out: Vec<(str, u32)>) need
         } else if ih == if_hash("infinity_trident") {
             out.push(("Loyalty: ${d.sub_a} | Riptide: ${d.sub_b}", aqua))
         } else if ih == if_hash("infinity_launcher") {
-            let pn: str = if d.sub_a == 1u8 { "Capture" } else if d.sub_a == 2u8 { "Explosive" } else { "Release" }
+            let pn: str = if d.sub_a == 1u8 { "Capture" } else if d.sub_a == 2u8 { "Damage" } else { "Release" }
             out.push(("Action: ${pn}", aqua))
         } else if ih == if_hash("infinity_backpack") {
             out.push(("Slot Cap: ${fmt_compact_i64(backpack_slot_cap(unlocked).to_i64())}", aqua))

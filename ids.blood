@@ -12,8 +12,12 @@ pub const IF_VERSION: str = "0.0.1"
 pub const IF_KB_BACKPACK: str = "open_backpack"
 /// Custom `MCP1` component key for Industrial Foregoing item metadata.
 pub const COMP_KEY_IF_DATA: str = "industrialforegoing:data"
-/// 4-byte LE `u32` (0..=1000 permille) `MCP1` key read by `MITD` item fill bars.
+/// 4-byte LE `u32` (0..=1000 permille) `MCP1` key read by primary `MITD` item fill bars.
 pub const COMP_KEY_IF_BAR: str = "industrialforegoing:bar"
+/// 4-byte LE `u32` (0..=1000 permille) `MCP1` key read by secondary `MITD` v2 biofuel fill bars.
+pub const COMP_KEY_IF_FUEL_BAR: str = "industrialforegoing:fuel_bar"
+/// UTF-8 SNBT snapshot `MCP1` key storing a captured mob's full state (`WorldRead.entity_save_nbt`).
+pub const COMP_KEY_IF_MOB_SNBT: str = "industrialforegoing:mob_snbt"
 /// Save-blob key string for world state.
 pub const SAVE_KEY_WORLD_STR: str = "industrialforegoing:world_v1"
 /// C2S network channel name.
@@ -29,8 +33,8 @@ pub const IF_FLUID_COUNT: u32 = 11u32
 pub const IF_ITEM_COUNT: u32 = 144u32
 /// Exact `MCNT` `TBL_CREATIVE_TAB` count.
 pub const IF_TAB_COUNT: u32 = 7u32
-/// Exact `MCNT` `TBL_ENTITY` count (`infinity_nuke`).
-pub const IF_ENTITY_COUNT: u32 = 1u32
+/// Exact `MCNT` `TBL_ENTITY` count (`infinity_nuke`, `trident_entity`, `launcher_projectile_entity`).
+pub const IF_ENTITY_COUNT: u32 = 3u32
 /// Exact `MCNT` `TBL_SOUND` count.
 pub const IF_SOUND_COUNT: u32 = 3u32
 

@@ -25,7 +25,7 @@ priv fn box_coord_at(dim: i32, b: IntBox, cursor: u32) -> (BlockCoord, u32) {
 }
 
 /// Returns `(primary_item, primary_count, seed_item, seed_count)` for known vanilla mature crops.
-/// Arbitrary modded/datapack crop loot tables await `GAP-BG2-04` (`roll_block_loot`).
+/// Legacy reference helper (live harvesting uses `WorldWrite.roll_block_loot`).
 @budget(max_heap_allocs: 0)
 pub fn vanilla_crop_drops(bh: u64) -> (u64, i32, u64, i32) {
     if bh == id_h("minecraft:wheat") { return (id_h("minecraft:wheat"), 1i32, id_h("minecraft:wheat_seeds"), 2i32) }
@@ -171,13 +171,16 @@ priv fn tick_plant_sower(mut st: LiveState, idx: u64) needs { marrow.WorldRead, 
             }
         }
     }
+    if !marrow.block_check_can_survive(marrow.WorldRead.block_can_survive(tgt.dim, tgt.x, tgt.y, tgt.z, bsid)) {
+        return
+    }
     marrow.WorldWrite.set_block(tgt.dim, tgt.x, tgt.y, tgt.z, bsid)
     st.machines[idx].slots[si] = stack_new(cur.item_hash, cur.count - 1i32, cur.meta_id)
     let _ = machine_spend_fe(mut st.machines[idx], 1000i64, st.cfg)
     st.dirty = true
 }
 
-/// Plant Fertilizer: applies `fertilizer`/bone meal via `WorldWrite.apply_bonemeal`.
+/// Plant Fertilizer: applies `fertilizer`/bone meal via `WorldWrite.apply_bonemeal_ex` (supports trees and Marrow crops).
 priv fn tick_plant_fertilizer(mut st: LiveState, idx: u64) needs { marrow.WorldRead, marrow.WorldWrite } {
     let (rng, spd, eff, _) = machine_addon_stats(st.machines[idx])
     let mp: i32 = clamp_i32((50i32 * eff) / 100i32, 5i32, 500i32)
@@ -194,7 +197,7 @@ priv fn tick_plant_fertilizer(mut st: LiveState, idx: u64) needs { marrow.WorldR
     let bx: IntBox = compute_range_box(pos, st.machines[idx].facing, MK_PLANT_FERTILIZER, rng)
     let (tgt, nc) = box_coord_at(pos.dim, bx, st.machines[idx].cursor)
     st.machines[idx].cursor = nc
-    if marrow.WorldWrite.apply_bonemeal(tgt.dim, tgt.x, tgt.y, tgt.z) {
+    if marrow.WorldWrite.apply_bonemeal_ex(tgt.dim, tgt.x, tgt.y, tgt.z, marrow.BONEMEAL_GROW_TREE | marrow.BONEMEAL_ALLOW_MARROW) {
         let cur: IfStack = st.machines[idx].slots[si]
         st.machines[idx].slots[si] = stack_new(cur.item_hash, cur.count - 1i32, cur.meta_id)
         let _ = machine_spend_fe(mut st.machines[idx], 1000i64, st.cfg)
@@ -205,73 +208,126 @@ priv fn tick_plant_fertilizer(mut st: LiveState, idx: u64) needs { marrow.WorldR
     }
 }
 
-/// Harvests a single mature crop/tall-plant/log at `tgt` into `m.slots[out0..out1]`; returns `(harvested, crop_item, primary_out)`.
-priv fn harvest_plant_at(mut m: MachineNode, tgt: BlockCoord, out0: u64, out1: u64, replant: bool) -> (bool, u64, u64) needs { marrow.WorldRead, marrow.WorldWrite } {
+/// Returns `true` when `bm` is a vanilla or modded log (`#minecraft:logs`).
+priv fn is_any_log(bm: marrow.BlockMeta) -> bool needs { marrow.Data } {
+    is_vanilla_log_item(bm.block_item_hash)
+        || marrow.Data.tag_has(id_h("minecraft:logs"), resource.ResourceKey { bits: bm.block_hash })
+        || (bm.block_item_hash != 0u64 && marrow.Data.tag_has(id_h("minecraft:logs"), resource.ResourceKey { bits: bm.block_item_hash }))
+}
+
+/// Rolls live block loot for `(tgt, sid)` into `st.machines[idx].slots[out0..out1]`, optionally consuming 1 `seed_hash` for replant.
+priv fn harvest_with_loot(
+    mut st: LiveState,
+    idx: u64,
+    tgt: BlockCoord,
+    sid: u32,
+    tool_hash: u64,
+    out0: u64,
+    out1: u64,
+    next_sid: u32,
+    replant_seed: u64,
+) -> (bool, u64, u64) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let lbuf: [marrow.LootStack; 16] = [marrow.loot_stack_empty(); 16]
+    let ln: u32 = marrow.WorldWrite.roll_block_loot(
+        tgt.dim, tgt.x, tgt.y, tgt.z, sid, 0u32,
+        tool_hash, 0u32, marrow.ROLL_LOOT_INCLUDE_BE, mut lbuf,
+    )
+    let drops: [IfStack; 16] = [stack_empty(); 16]
+    let dc: u64 = 0u64
+    let lim: u64 = if ln.to_u64() > 16u64 { 16u64 } else { ln.to_u64() }
+    let consumed_seed: bool = replant_seed == 0u64
+    let primary: u64 = 0u64
+    let seed_seen: u64 = replant_seed
+    let k: u64 = 0u64
+    while k < lim {
+        let ls: marrow.LootStack = lbuf[k]
+        if ls.item_hash != 0u64 && ls.count > 0u32 && ls.meta_id != marrow.META_ID_INVALID {
+            let cnt: i32 = clamp_i64(ls.count.to_i64(), 1i64, 0x3FFF_FFFFi64).to_i32()
+            if !consumed_seed && ls.item_hash == replant_seed {
+                cnt -= 1i32
+                consumed_seed = true
+            }
+            if primary == 0u64 && ls.item_hash != replant_seed { primary = ls.item_hash }
+            if seed_seen == 0u64 { seed_seen = ls.item_hash }
+            if cnt > 0i32 {
+                drops[dc] = stack_new(ls.item_hash, cnt, ls.meta_id)
+                dc += 1u64
+            }
+        }
+        k += 1u64
+    }
+    if primary == 0u64 { primary = seed_seen }
+    if dc > 0u64 && !can_fit_all_stacks(st.machines[idx], out0, out1, drops, dc) {
+        return (false, 0u64, 0u64)
+    }
+    marrow.WorldWrite.set_block(tgt.dim, tgt.x, tgt.y, tgt.z, next_sid)
+    k = 0u64
+    while k < dc {
+        let os: IfStack = drops[k]
+        let ms: i32 = item_max_stack(os.item_hash, os.meta_id)
+        let _ = slots_insert(mut st.machines[idx], out0, out1, os, ms, false)
+        cache_meta_id(mut st, os.meta_id)
+        k += 1u64
+    }
+    (true, if seed_seen != 0u64 { seed_seen } else { primary }, primary)
+}
+
+/// Harvests a single mature crop/tall-plant/log at `tgt` via live `WorldWrite.roll_block_loot`; returns `(harvested, crop_item, primary_out)`.
+priv fn harvest_plant_at(mut st: LiveState, idx: u64, tgt: BlockCoord, out0: u64, out1: u64, replant: bool) -> (bool, u64, u64) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
     let sid: u32 = marrow.WorldRead.get_block(tgt.dim, tgt.x, tgt.y, tgt.z)
     if sid == 0u32 || sid == marrow.BLOCK_UNLOADED { return (false, 0u64, 0u64) }
     if marrow.WorldRead.block_plant_info(sid) is .Some(pi) {
         if pi.is_mature {
-            let (ph, pc, sh, sc) = vanilla_crop_drops(pi.block_hash)
-            if ph != 0u64 {
-                if slots_insert(mut m, out0, out1, stack_new(ph, pc, 0u32), 64i32, true) == pc {
-                    let _ = slots_insert(mut m, out0, out1, stack_new(ph, pc, 0u32), 64i32, false)
-                    if sh != 0u64 && sc > 0i32 {
-                        let give_s: i32 = if replant && sc > 1i32 { sc - 1i32 } else { sc }
-                        let _ = slots_insert(mut m, out0, out1, stack_new(sh, give_s, 0u32), 64i32, false)
-                    }
-                    let next_sid: u32 = if replant && pi.replant_state_id != 0u32 { pi.replant_state_id } else { 0u32 }
-                    marrow.WorldWrite.set_block(tgt.dim, tgt.x, tgt.y, tgt.z, next_sid)
-                    return (true, if sh != 0u64 { sh } else { ph }, ph)
-                }
-            }
+            let next_sid: u32 = if replant && pi.replant_state_id != 0u32 { pi.replant_state_id } else { 0u32 }
+            let seed_h: u64 = if replant && next_sid != 0u32 {
+                if marrow.WorldRead.block_meta(sid) is .Some(bm) {
+                    if bm.clone_item_hash != 0u64 { bm.clone_item_hash } else { bm.block_item_hash }
+                } else { 0u64 }
+            } else { 0u64 }
+            return harvest_with_loot(mut st, idx, tgt, sid, id_h("minecraft:netherite_hoe"), out0, out1, next_sid, seed_h)
         }
     }
     if marrow.WorldRead.block_meta(sid) is .Some(bm) {
         let bh: u64 = bm.block_hash
         if bh == id_h("minecraft:pumpkin") || bh == id_h("minecraft:melon") {
-            let (ph, pc, _, _) = vanilla_crop_drops(bh)
-            if slots_insert(mut m, out0, out1, stack_new(ph, pc, 0u32), 64i32, true) == pc {
-                let _ = slots_insert(mut m, out0, out1, stack_new(ph, pc, 0u32), 64i32, false)
-                marrow.WorldWrite.set_block(tgt.dim, tgt.x, tgt.y, tgt.z, 0u32)
-                return (true, ph, ph)
-            }
+            return harvest_with_loot(mut st, idx, tgt, sid, id_h("minecraft:netherite_axe"), out0, out1, 0u32, 0u64)
         }
-        // Double-tall plants (sugar cane, cactus, bamboo): harvest y+1 upward leaving base intact!
+        // Tall plants (sugar cane, cactus, bamboo): harvest top-most segment above base, leaving base intact.
         if bh == id_h("minecraft:sugar_cane") || bh == id_h("minecraft:cactus") || bh == id_h("minecraft:bamboo") {
-            let above_sid: u32 = marrow.WorldRead.get_block(tgt.dim, tgt.x, tgt.y + 1i32, tgt.z)
-            if marrow.WorldRead.block_meta(above_sid) is .Some(abm) {
-                if abm.block_hash == bh {
-                    let (ph, pc, _, _) = vanilla_crop_drops(bh)
-                    if slots_insert(mut m, out0, out1, stack_new(ph, pc, 0u32), 64i32, true) == pc {
-                        let _ = slots_insert(mut m, out0, out1, stack_new(ph, pc, 0u32), 64i32, false)
-                        marrow.WorldWrite.set_block(tgt.dim, tgt.x, tgt.y + 1i32, tgt.z, 0u32)
-                        return (true, ph, ph)
-                    }
-                }
-            }
-        }
-        // Logs (tree harvesting): chop top-most connected vertical log (up to +12).
-        if is_vanilla_log_item(bm.block_item_hash) {
             let ty: i32 = tgt.y
-            while ty < tgt.y + 12i32 {
+            while ty < tgt.y + 16i32 {
                 let us: u32 = marrow.WorldRead.get_block(tgt.dim, tgt.x, ty + 1i32, tgt.z)
                 if marrow.WorldRead.block_meta(us) is .Some(ubm) {
-                    if is_vanilla_log_item(ubm.block_item_hash) { ty += 1i32; continue }
+                    if ubm.block_hash == bh { ty += 1i32; continue }
                 }
                 break
             }
-            if slots_insert(mut m, out0, out1, stack_new(bm.block_item_hash, 1i32, 0u32), 64i32, true) == 1i32 {
-                let _ = slots_insert(mut m, out0, out1, stack_new(bm.block_item_hash, 1i32, 0u32), 64i32, false)
-                marrow.WorldWrite.set_block(tgt.dim, tgt.x, ty, tgt.z, 0u32)
-                return (true, bm.block_item_hash, bm.block_item_hash)
+            if ty > tgt.y {
+                let top_c: BlockCoord = BlockCoord { dim: tgt.dim, x: tgt.x, y: ty, z: tgt.z }
+                let top_sid: u32 = marrow.WorldRead.get_block(tgt.dim, tgt.x, ty, tgt.z)
+                return harvest_with_loot(mut st, idx, top_c, top_sid, id_h("minecraft:netherite_axe"), out0, out1, 0u32, 0u64)
             }
+        }
+        // Logs (vanilla & modded `#minecraft:logs`): chop top-most connected vertical log (up to +12).
+        if is_any_log(bm) {
+            let ty: i32 = tgt.y
+            let top_sid: u32 = sid
+            while ty < tgt.y + 12i32 {
+                let us: u32 = marrow.WorldRead.get_block(tgt.dim, tgt.x, ty + 1i32, tgt.z)
+                if marrow.WorldRead.block_meta(us) is .Some(ubm) {
+                    if is_any_log(ubm) { ty += 1i32; top_sid = us; continue }
+                }
+                break
+            }
+            let top_c: BlockCoord = BlockCoord { dim: tgt.dim, x: tgt.x, y: ty, z: tgt.z }
+            return harvest_with_loot(mut st, idx, top_c, top_sid, id_h("minecraft:netherite_axe"), out0, out1, 0u32, 0u64)
         }
     }
     (false, 0u64, 0u64)
 }
 
 /// Plant Gatherer: harvests mature plants/trees and generates 20 mB sludge per harvest.
-priv fn tick_plant_gatherer(mut st: LiveState, idx: u64) needs { marrow.WorldRead, marrow.WorldWrite } {
+priv fn tick_plant_gatherer(mut st: LiveState, idx: u64) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
     let (rng, spd, eff, _) = machine_addon_stats(st.machines[idx])
     let mp: i32 = clamp_i32((40i32 * eff) / 100i32, 5i32, 500i32)
     st.machines[idx].max_progress = mp
@@ -283,7 +339,7 @@ priv fn tick_plant_gatherer(mut st: LiveState, idx: u64) needs { marrow.WorldRea
     let bx: IntBox = compute_range_box(pos, st.machines[idx].facing, MK_PLANT_GATHERER, rng)
     let (tgt, nc) = box_coord_at(pos.dim, bx, st.machines[idx].cursor)
     st.machines[idx].cursor = nc
-    let (ok, _, _) = harvest_plant_at(mut st.machines[idx], tgt, 0u64, 15u64, false)
+    let (ok, _, _) = harvest_plant_at(mut st, idx, tgt, 0u64, 15u64, false)
     if ok {
         let _ = tank_fill(mut st.machines[idx].tank_a, if_hash("sludge"), 20i32, false)
         let _ = machine_spend_fe(mut st.machines[idx], 400i64, st.cfg)
@@ -292,7 +348,7 @@ priv fn tick_plant_gatherer(mut st: LiveState, idx: u64) needs { marrow.WorldRea
 }
 
 /// Hydroponic Bed: shares water/ether/FE with adjacent beds, grows crop above with water (+ether boost), auto-harvests & trains simulation processor.
-priv fn tick_hydroponic_bed(mut st: LiveState, idx: u64) needs { marrow.WorldRead, marrow.WorldWrite } {
+priv fn tick_hydroponic_bed(mut st: LiveState, idx: u64) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
     let pos: BlockCoord = st.machines[idx].pos
     // Equalize water/FE with horizontal neighbor hydroponic beds every 10 ticks.
     if (st.server_tick % 10u64) == 0u64 {
@@ -305,6 +361,12 @@ priv fn tick_hydroponic_bed(mut st: LiveState, idx: u64) needs { marrow.WorldRea
                         let mv: i32 = dw / 2i32
                         let _ = tank_drain(mut st.machines[idx].tank_a, id_h("minecraft:water"), mv, false)
                         let _ = tank_fill(mut st.machines[ni].tank_a, id_h("minecraft:water"), mv, false)
+                    }
+                    let dg: i32 = st.machines[idx].tank_b.amount - st.machines[ni].tank_b.amount
+                    if dg > 1i32 {
+                        let mv: i32 = dg / 2i32
+                        let _ = tank_drain(mut st.machines[idx].tank_b, if_hash("ether_gas"), mv, false)
+                        let _ = tank_fill(mut st.machines[ni].tank_b, if_hash("ether_gas"), mv, false)
                     }
                     let de: i64 = st.machines[idx].energy - st.machines[ni].energy
                     if de > 1i64 {
@@ -327,7 +389,7 @@ priv fn tick_hydroponic_bed(mut st: LiveState, idx: u64) needs { marrow.WorldRea
     if !machine_has_fe(st.machines[idx], 1000i64, st.cfg) || st.machines[idx].tank_a.amount < 10i32 { return }
     let above: BlockCoord = coord_step(pos, DIR_UP, 1i32)
     // Try harvesting first (with replant!).
-    let (ok, crop_h, out_h) = harvest_plant_at(mut st.machines[idx], above, 1u64, 16u64, true)
+    let (ok, crop_h, out_h) = harvest_plant_at(mut st, idx, above, 1u64, 16u64, true)
     if ok {
         let _ = tank_drain(mut st.machines[idx].tank_a, id_h("minecraft:water"), 10i32, false)
         if has_ether { let _ = tank_drain(mut st.machines[idx].tank_b, if_hash("ether_gas"), 1i32, false) }
@@ -343,15 +405,27 @@ priv fn tick_hydroponic_bed(mut st: LiveState, idx: u64) needs { marrow.WorldRea
                 d.sim_execs += 1i64
                 if write_item_data(ps.meta_id, d, false, false, 0u32, 0u32) is .Some(nmid) {
                     st.machines[idx].slots[0u64] = stack_new(ps.item_hash, 1i32, nmid)
+                    cache_meta_id(mut st, nmid)
                 }
             }
         }
         st.dirty = true
         return
     }
-    // Otherwise accelerate growth via bonemeal (non-bonemealable randomTick awaits GAP-MA-03).
-    if marrow.WorldWrite.apply_bonemeal(above.dim, above.x, above.y, above.z) {
+    // Otherwise accelerate growth via apply_bonemeal_ex, falling back to random_tick_block for
+    // non-bonemealable crops (nether wart, cactus, sugar cane, chorus); MBLX_HI_SUSTAIN_FUNGUS_BONEMEAL enables huge fungus.
+    let grew: bool = marrow.WorldWrite.apply_bonemeal_ex(above.dim, above.x, above.y, above.z, marrow.BONEMEAL_ALLOW_MARROW | marrow.BONEMEAL_GROW_TREE)
+    if !grew && !is_air_state(marrow.WorldRead.get_block(above.dim, above.x, above.y, above.z)) {
+        let rt_n: i32 = if has_ether { 4i32 } else { 2i32 }
+        let ri: i32 = 0i32
+        while ri < rt_n {
+            if marrow.WorldWrite.random_tick_block(above.dim, above.x, above.y, above.z) { grew = true }
+            ri += 1i32
+        }
+    }
+    if grew {
         let _ = tank_drain(mut st.machines[idx].tank_a, id_h("minecraft:water"), 10i32, false)
+        if has_ether { let _ = tank_drain(mut st.machines[idx].tank_b, if_hash("ether_gas"), 1i32, false) }
         let _ = machine_spend_fe(mut st.machines[idx], 1000i64, st.cfg)
         st.dirty = true
     }
@@ -424,9 +498,8 @@ priv fn tick_animal_baby_sep(mut st: LiveState, idx: u64) needs { marrow.WorldRe
     }
 }
 
-/// Animal Rancher: milks cows/mooshrooms/goats into `industrialforegoing:milk` (1000 mB).
-/// Shearing `Shearable` mobs awaits `GAP-IF-03` (`WorldWrite.entity_shear`).
-priv fn tick_animal_rancher(mut st: LiveState, idx: u64) needs { marrow.WorldRead } {
+/// Animal Feeder: breeds pairs of ready same-type animals in range using `animal_can_breed_with` / `animal_set_in_love`.
+priv fn tick_animal_feeder(mut st: LiveState, idx: u64) needs { marrow.WorldRead, marrow.WorldWrite } {
     let (rng, spd, eff, _) = machine_addon_stats(st.machines[idx])
     let mp: i32 = clamp_i32((100i32 * eff) / 100i32, 10i32, 1000i32)
     st.machines[idx].max_progress = mp
@@ -434,7 +507,106 @@ priv fn tick_animal_rancher(mut st: LiveState, idx: u64) needs { marrow.WorldRea
     if st.machines[idx].progress < mp { return }
     st.machines[idx].progress = 0i32
     if !machine_has_fe(st.machines[idx], 400i64, st.cfg) { return }
-    if tank_fill(mut st.machines[idx].tank_a, if_hash("milk"), 1000i32, true) != 1000i32 { return }
+    let pos: BlockCoord = st.machines[idx].pos
+    let (mn, mx) = box_to_vec3(compute_range_box(pos, st.machines[idx].facing, MK_ANIMAL_FEEDER, rng))
+    let eids: [ai.EntityId; 64] = [ai.EntityId { bits: 0u64 }; 64]
+    let n: u32 = marrow.WorldRead.entity_query_box(pos.dim, mn, mx, mut eids)
+    let lim: u64 = if n.to_u64() > 64u64 { 64u64 } else { n.to_u64() }
+    let animals: [(ai.EntityId, u64); 64] = [(ai.ENTITY_NULL, 0u64); 64]
+    let ac: u64 = 0u64
+    let i: u64 = 0u64
+    while i < lim {
+        if marrow.WorldRead.entity_details(eids[i]) is .Some(ed) {
+            if (ed.flags & marrow.ED_FLAG_LIVING) != 0u32 && (ed.flags & marrow.ED_FLAG_IS_PLAYER) == 0u32 && ed.health > 0.0f32 {
+                if marrow.WorldRead.entity_get(eids[i]) is .Some(ei) {
+                    if ei.type_hash != 0u64 {
+                        animals[ac] = (eids[i], ei.type_hash)
+                        ac += 1u64
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    if ac < 2u64 || ac.to_i32() > st.cfg.max_animals_in_area { return }
+    let a: u64 = 0u64
+    while a < ac {
+        let (ea, ta) = animals[a]
+        let s1: Option<u64> = .None
+        let si: u64 = 0u64
+        while si < 18u64 {
+            let cur: IfStack = st.machines[idx].slots[si]
+            if !stack_is_empty(cur) && marrow.WorldRead.animal_can_breed_with(ea, cur.item_hash, cur.meta_id) {
+                s1 = .Some(si); break
+            }
+            si += 1u64
+        }
+        if s1 is .Some(f1) {
+            let b: u64 = a + 1u64
+            while b < ac {
+                let (eb, tb) = animals[b]
+                if tb == ta && eb.bits != ea.bits {
+                    let s2: Option<u64> = .None
+                    let sj: u64 = 0u64
+                    while sj < 18u64 {
+                        let cur: IfStack = st.machines[idx].slots[sj]
+                        let avail: i32 = if sj == f1 { cur.count - 1i32 } else { cur.count }
+                        if avail > 0i32 && marrow.WorldRead.animal_can_breed_with(eb, cur.item_hash, cur.meta_id) {
+                            s2 = .Some(sj); break
+                        }
+                        sj += 1u64
+                    }
+                    if s2 is .Some(f2) {
+                        if marrow.WorldWrite.animal_set_in_love(ea, 0u32, 600i32) && marrow.WorldWrite.animal_set_in_love(eb, 0u32, 600i32) {
+                            let h1: u64 = st.machines[idx].slots[f1].item_hash
+                            let c1: IfStack = st.machines[idx].slots[f1]
+                            st.machines[idx].slots[f1] = stack_new(c1.item_hash, c1.count - 1i32, c1.meta_id)
+                            let c2: IfStack = st.machines[idx].slots[f2]
+                            let h2: u64 = c2.item_hash
+                            st.machines[idx].slots[f2] = stack_new(c2.item_hash, c2.count - 1i32, c2.meta_id)
+                            // Return water_bucket remainder when feeding axolotls tropical_fish_bucket.
+                            let tfb: u64 = id_h("minecraft:tropical_fish_bucket")
+                            let wb: u64 = id_h("minecraft:water_bucket")
+                            if h1 == tfb {
+                                if slots_insert(mut st.machines[idx], 0u64, 18u64, stack_new(wb, 1i32, 0u32), 1i32, false) == 0i32 {
+                                    drop_stack_or_queue(mut st, pos, stack_new(wb, 1i32, 0u32))
+                                }
+                            }
+                            if h2 == tfb {
+                                if slots_insert(mut st.machines[idx], 0u64, 18u64, stack_new(wb, 1i32, 0u32), 1i32, false) == 0i32 {
+                                    drop_stack_or_queue(mut st, pos, stack_new(wb, 1i32, 0u32))
+                                }
+                            }
+                            let _ = machine_spend_fe(mut st.machines[idx], 400i64, st.cfg)
+                            st.dirty = true
+                            return
+                        }
+                    }
+                }
+                b += 1u64
+            }
+        }
+        a += 1u64
+    }
+}
+
+/// Animal Rancher: shears `Shearable` mobs directly into output slots (`entity_shear`) and milks vanilla/modded mobs (1000 mB).
+priv fn tick_animal_rancher(mut st: LiveState, idx: u64) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let (rng, spd, eff, _) = machine_addon_stats(st.machines[idx])
+    let mp: i32 = clamp_i32((100i32 * eff) / 100i32, 10i32, 1000i32)
+    st.machines[idx].max_progress = mp
+    st.machines[idx].progress += 5i32 * spd
+    if st.machines[idx].progress < mp { return }
+    st.machines[idx].progress = 0i32
+    if !machine_has_fe(st.machines[idx], 400i64, st.cfg) { return }
+    let can_milk: bool = st.machines[idx].tank_a.cap - st.machines[idx].tank_a.amount >= 1000i32
+    let has_out_space: bool = false
+    let os_i: u64 = 0u64
+    while os_i < 15u64 {
+        if stack_is_empty(st.machines[idx].slots[os_i]) { has_out_space = true; break }
+        os_i += 1u64
+    }
+    if !can_milk && !has_out_space { return }
     let pos: BlockCoord = st.machines[idx].pos
     let (mn, mx) = box_to_vec3(compute_range_box(pos, st.machines[idx].facing, MK_ANIMAL_RANCHER, rng))
     let eids: [ai.EntityId; 32] = [ai.EntityId { bits: 0u64 }; 32]
@@ -442,13 +614,64 @@ priv fn tick_animal_rancher(mut st: LiveState, idx: u64) needs { marrow.WorldRea
     let i: u64 = 0u64
     while i < n.to_u64() && i < 32u64 {
         if marrow.WorldRead.entity_get(eids[i]) is .Some(ei) {
-            if is_milkable_animal(ei.type_hash) {
-                let is_baby: bool = if marrow.WorldRead.entity_details(eids[i]) is .Some(ed) { (ed.flags & marrow.ED_FLAG_BABY) != 0u32 } else { false }
-                if !is_baby {
-                    let _ = tank_fill(mut st.machines[idx].tank_a, if_hash("milk"), 1000i32, false)
+            let (is_adult_mob, is_shearable): (bool, bool) = if marrow.WorldRead.entity_details(eids[i]) is .Some(ed) {
+                (
+                    (ed.flags & marrow.ED_FLAG_LIVING) != 0u32 && (ed.flags & marrow.ED_FLAG_IS_PLAYER) == 0u32 && (ed.flags & marrow.ED_FLAG_BABY) == 0u32,
+                    (ed.flags & marrow.ED_FLAG_SHEARABLE) != 0u32,
+                )
+            } else { (false, false) }
+            if has_out_space && is_shearable {
+                let sbuf: [marrow.LootStack; 16] = [marrow.loot_stack_empty(); 16]
+                let sn: i32 = marrow.WorldWrite.entity_shear(eids[i], id_h("minecraft:shears"), 0u32, true, mut sbuf)
+                if sn >= 0i32 {
+                    let lim: u64 = if sn.to_u64() > 16u64 { 16u64 } else { sn.to_u64() }
+                    let k: u64 = 0u64
+                    while k < lim {
+                        let ls: marrow.LootStack = sbuf[k]
+                        if ls.item_hash != 0u64 && ls.count > 0u32 && ls.meta_id != marrow.META_ID_INVALID {
+                            let sk: IfStack = stack_new(ls.item_hash, clamp_i64(ls.count.to_i64(), 1i64, 0x3FFF_FFFFi64).to_i32(), ls.meta_id)
+                            let ms: i32 = item_max_stack(sk.item_hash, sk.meta_id)
+                            let put: i32 = slots_insert(mut st.machines[idx], 0u64, 15u64, sk, ms, false)
+                            cache_meta_id(mut st, sk.meta_id)
+                            if put < sk.count {
+                                drop_stack_or_queue(mut st, pos, stack_new(sk.item_hash, sk.count - put, sk.meta_id))
+                            }
+                        }
+                        k += 1u64
+                    }
                     let _ = machine_spend_fe(mut st.machines[idx], 400i64, st.cfg)
                     st.dirty = true
                     return
+                }
+            }
+            if can_milk && is_adult_mob {
+                if is_milkable_animal(ei.type_hash) {
+                    if tank_fill(mut st.machines[idx].tank_a, if_hash("milk"), 1000i32, true) == 1000i32 {
+                        let _ = tank_fill(mut st.machines[idx].tank_a, if_hash("milk"), 1000i32, false)
+                        let _ = machine_spend_fe(mut st.machines[idx], 400i64, st.cfg)
+                        st.dirty = true
+                        return
+                    }
+                } else {
+                    let req: marrow.SyntheticActReq = marrow.synthetic_act_req_empty()
+                    req.kind = marrow.SYNTH_ACT_INTERACT_ENTITY
+                    req.dim = pos.dim
+                    req.actor_pos = marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64(), z: pos.z.to_f64() + 0.5 }
+                    req.held = make_stack_handle(id_h("minecraft:bucket"), 1u32, 0u32)
+                    req.hit_pos = ei.pos
+                    req.target_entity = eids[i]
+                    let ov: [marrow.StackHandle; 4] = [marrow.stack_handle_empty(); 4]
+                    let res: marrow.SyntheticActResult = marrow.WorldWrite.synthetic_player_act(req, mut ov)
+                    if res.status == marrow.SYNTH_STATUS_CONSUMED {
+                        let mh: IfStack = stack_from_handle(res.main_hand)
+                        let fh: u64 = if mh.item_hash == id_h("minecraft:milk_bucket") { if_hash("milk") } else { fluid_for_bucket(mh.item_hash) }
+                        if fh != 0u64 && tank_fill(mut st.machines[idx].tank_a, fh, 1000i32, true) == 1000i32 {
+                            let _ = tank_fill(mut st.machines[idx].tank_a, fh, 1000i32, false)
+                            let _ = machine_spend_fe(mut st.machines[idx], 400i64, st.cfg)
+                            st.dirty = true
+                            return
+                        }
+                    }
                 }
             }
         }
@@ -495,8 +718,8 @@ priv fn tick_mob_slaughter(mut st: LiveState, idx: u64) needs { marrow.WorldRead
     }
 }
 
-/// Mob Crusher: damages non-blacklisted mobs for `cfg.mob_crusher_damage` (75) and collects ground drops/XP orbs in range.
-/// Player-attributed `ENTITY` loot-table roll & exact `getExperienceReward` await `GAP-RFTB-03` + `GAP-IF-04`.
+/// Mob Crusher: deals player-attributed damage, rolls the mob's `LOOT_SET_ENTITY` table directly into output slots,
+/// and converts exact `entity_xp_reward * 20` mB into Essence (suppressing duplicate ground drops on lethal hits).
 priv fn tick_mob_crusher(mut st: LiveState, idx: u64) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
     let (rng, spd, eff, _) = machine_addon_stats(st.machines[idx])
     let mp: i32 = clamp_i32((100i32 * eff) / 100i32, 10i32, 1000i32)
@@ -521,15 +744,71 @@ priv fn tick_mob_crusher(mut st: LiveState, idx: u64) needs { marrow.WorldRead, 
                     st.dirty = true
                 }
             }
-        } else if !hit_one {
-            if marrow.WorldRead.entity_details(eids[i]) is .Some(ed) {
-                if (ed.flags & marrow.ED_FLAG_MOB) != 0u32 && (ed.flags & marrow.ED_FLAG_IS_PLAYER) == 0u32 && ed.health > 0.0f32 {
-                    let th: u64 = if marrow.WorldRead.entity_get(eids[i]) is .Some(ei) { ei.type_hash } else { 0u64 }
-                    if th != id_h("minecraft:ender_dragon") && !marrow.Data.tag_has(bl_tag, resource.ResourceKey { bits: th }) {
-                        let _ = marrow.WorldWrite.apply_damage(eids[i], id_h("minecraft:generic"), st.cfg.mob_crusher_damage.to_f32(), ai.EntityId { bits: 0u64 })
-                        let _ = machine_spend_fe(mut st.machines[idx], 50i64, st.cfg)
-                        hit_one = true
-                        st.dirty = true
+        } else {
+            let th: u64 = if marrow.WorldRead.entity_get(eids[i]) is .Some(ei) { ei.type_hash } else { 0u64 }
+            if th == id_h("minecraft:item") && st.machines[idx].mode_a == 0u8 {
+                let cur: IfStack = stack_from_handle(marrow.WorldRead.entity_item(eids[i], 0u8))
+                if !stack_is_empty(cur) {
+                    let ms: i32 = item_max_stack(cur.item_hash, cur.meta_id)
+                    let can: i32 = slots_insert(mut st.machines[idx], 0u64, 18u64, cur, ms, true)
+                    if can > 0i32 {
+                        let took: IfStack = stack_from_handle(marrow.WorldWrite.entity_item_take(eids[i], can.to_u32()))
+                        if !stack_is_empty(took) {
+                            let put: i32 = slots_insert(mut st.machines[idx], 0u64, 18u64, took, ms, false)
+                            cache_meta_id(mut st, took.meta_id)
+                            if put < took.count {
+                                drop_stack_or_queue(mut st, pos, stack_new(took.item_hash, took.count - put, took.meta_id))
+                            }
+                            st.dirty = true
+                        }
+                    }
+                }
+            } else if !hit_one {
+                if marrow.WorldRead.entity_details(eids[i]) is .Some(ed) {
+                    if (ed.flags & marrow.ED_FLAG_MOB) != 0u32 && (ed.flags & marrow.ED_FLAG_IS_PLAYER) == 0u32 && ed.health > 0.0f32 {
+                        if th != id_h("minecraft:ender_dragon") && !marrow.Data.tag_has(bl_tag, resource.ResourceKey { bits: th }) {
+                            let dmg: f32 = st.cfg.mob_crusher_damage.to_f32()
+                            let lethal: bool = ed.health <= dmg && st.machines[idx].mode_a == 0u8
+                            if lethal {
+                                let xp: i32 = marrow.WorldRead.entity_xp_reward(eids[i], true)
+                                let orig: marrow.Vec3d = if marrow.WorldRead.entity_get(eids[i]) is .Some(ei2) { ei2.pos } else {
+                                    marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64() + 0.5, z: pos.z.to_f64() + 0.5 }
+                                }
+                                let lbuf: [marrow.LootStack; 16] = [marrow.loot_stack_empty(); 16]
+                                let ln: u32 = marrow.WorldWrite.roll_loot_table(
+                                    pos.dim, 0u64, marrow.LOOT_SET_ENTITY, orig, eids[i],
+                                    id_h("minecraft:diamond_sword"), 0u32, 0.0f32, marrow.LOOT_ROLL_AS_PLAYER, mut lbuf,
+                                )
+                                // Despawn synchronously after rolling LOOT_SET_ENTITY + entity_xp_reward so
+                                // synchronous apply_damage_ex cannot bypass on_living_death drop suppression.
+                                if marrow.WorldWrite.entity_despawn(eids[i]) {
+                                    let _ = marrow.WorldWrite.spawn_particle(pos.dim, id_h("minecraft:poof"), marrow.Vec3d { x: orig.x, y: orig.y + 0.5, z: orig.z }, marrow.Vec3d { x: 0.3, y: 0.3, z: 0.3 }, 0.02f32, 10u32, 0u64, 0u32)
+                                    let lim: u64 = if ln.to_u64() > 16u64 { 16u64 } else { ln.to_u64() }
+                                    let lk: u64 = 0u64
+                                    while lk < lim {
+                                        let ls: marrow.LootStack = lbuf[lk]
+                                        if ls.item_hash != 0u64 && ls.count > 0u32 && ls.meta_id != marrow.META_ID_INVALID {
+                                            let sk: IfStack = stack_new(ls.item_hash, clamp_i64(ls.count.to_i64(), 1i64, 0x3FFF_FFFFi64).to_i32(), ls.meta_id)
+                                            let ms: i32 = item_max_stack(sk.item_hash, sk.meta_id)
+                                            let put: i32 = slots_insert(mut st.machines[idx], 0u64, 18u64, sk, ms, false)
+                                            cache_meta_id(mut st, sk.meta_id)
+                                            if put < sk.count {
+                                                drop_stack_or_queue(mut st, pos, stack_new(sk.item_hash, sk.count - put, sk.meta_id))
+                                            }
+                                        }
+                                        lk += 1u64
+                                    }
+                                    if xp > 0i32 {
+                                        let _ = tank_fill(mut st.machines[idx].tank_a, if_hash("essence"), clamp_i64(xp.to_i64() * 20i64, 0i64, 32_000i64).to_i32(), false)
+                                    }
+                                }
+                            } else {
+                                let _ = marrow.WorldWrite.apply_damage_ex(eids[i], id_h("minecraft:player_attack"), dmg, ai.ENTITY_NULL, marrow.DMG_EX_AS_PLAYER, 0u8)
+                            }
+                            let _ = machine_spend_fe(mut st.machines[idx], 50i64, st.cfg)
+                            hit_one = true
+                            st.dirty = true
+                        }
                     }
                 }
             }
@@ -538,8 +817,8 @@ priv fn tick_mob_crusher(mut st: LiveState, idx: u64) needs { marrow.WorldRead, 
     }
 }
 
-/// Mob Duplicator: spawns captured mob from `mob_imprisonment_tool` (slot 0) using `essenceNeeded * maxHp` mB.
-/// Full-NBT `exactCopy` awaits `GAP-IF-01` (`WorldRead.entity_nbt_read`).
+/// Mob Duplicator: spawns captured mob from `mob_imprisonment_tool` (slot 0) using `essenceNeeded * maxHp` mB,
+/// restoring the full `entity_save_nbt` snapshot when `exactCopy` (`mode_a != 0`) is enabled.
 priv fn tick_mob_duplicator(mut st: LiveState, idx: u64) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
     let mit: IfStack = st.machines[idx].slots[0u64]
     if mit.item_hash != if_hash("mob_imprisonment_tool") { st.machines[idx].progress = 0i32; return }
@@ -561,7 +840,11 @@ priv fn tick_mob_duplicator(mut st: LiveState, idx: u64) needs { marrow.WorldRea
     if marrow.WorldRead.entity_query_box(pos.dim, mn, mx, mut eids) >= 24u32 { return }
     let (sp_c, nc) = box_coord_at(pos.dim, bx, st.machines[idx].cursor)
     st.machines[idx].cursor = nc
-    let snbt: str = if (d.flags & IFF_MOB_BABY) != 0u16 { "{Age:-24000}" } else { "{}" }
+    let exact: bool = st.machines[idx].mode_a != 0u8
+    let snbt: str = if exact {
+        if read_mob_snbt(mit.meta_id) is .Some(saved) { saved }
+        else if (d.flags & IFF_MOB_BABY) != 0u16 { "{Age:-24000}" } else { "{}" }
+    } else if (d.flags & IFF_MOB_BABY) != 0u16 { "{Age:-24000}" } else { "{}" }
     let eid: ai.EntityId = marrow.WorldWrite.spawn_entity_nbt(pos.dim, marrow.Vec3d { x: sp_c.x.to_f64() + 0.5, y: sp_c.y.to_f64(), z: sp_c.z.to_f64() + 0.5 }, d.mob_type, snbt)
     if eid.bits != 0u64 {
         let _ = tank_drain(mut st.machines[idx].tank_a, if_hash("essence"), ess_cost, false)
@@ -607,8 +890,36 @@ priv fn tick_wither_builder(mut st: LiveState, idx: u64) needs { marrow.WorldRea
     }
 }
 
-/// Stasis Chamber: stops navigation/velocity and heals mobs & players inside 3x3x3 above (slows players 135).
-/// Full `Mob.setNoAi(true)` and `WitherBoss` `bossEvent.setVisible(false)` await `GAP-IF-02`.
+/// Clears expired Stasis Chamber `ENT_CTRL_*` flags so released mobs regain AI, gravity, and boss bars.
+pub fn tick_stasis_expiry(mut st: LiveState) needs { marrow.WorldWrite } {
+    if st.stasis_frozen.is_empty() { return }
+    let clr: u32 = marrow.ENT_CTRL_NO_AI | marrow.ENT_CTRL_NO_GRAVITY | marrow.ENT_CTRL_HIDE_BOSS_BAR
+    let i: u64 = 0u64
+    while i < st.stasis_frozen.len() {
+        if st.server_tick >= st.stasis_frozen[i].expire_tick {
+            let _ = marrow.WorldWrite.entity_set_flags(ai.EntityId { bits: st.stasis_frozen[i].entity_bits }, 0u32, clr)
+            let last: u64 = st.stasis_frozen.len() - 1u64
+            if (try st.stasis_frozen.pop()) is .Ok { value: p } {
+                if i < last { st.stasis_frozen[i] = p }
+            }
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+/// Immediately clears all active Stasis Chamber `ENT_CTRL_*` flags (used on shutdown).
+pub fn clear_all_stasis(mut st: LiveState) needs { marrow.WorldWrite } {
+    let clr: u32 = marrow.ENT_CTRL_NO_AI | marrow.ENT_CTRL_NO_GRAVITY | marrow.ENT_CTRL_HIDE_BOSS_BAR
+    let i: u64 = 0u64
+    while i < st.stasis_frozen.len() {
+        let _ = marrow.WorldWrite.entity_set_flags(ai.EntityId { bits: st.stasis_frozen[i].entity_bits }, 0u32, clr)
+        i += 1u64
+    }
+    st.stasis_frozen.clear()
+}
+
+/// Stasis Chamber: freezes mobs (`NoAI`, `NoGravity`, optional hidden Wither boss bar) and heals entities in 3x3x3 above.
 priv fn tick_stasis_chamber(mut st: LiveState, idx: u64) needs { marrow.WorldRead, marrow.WorldWrite } {
     let (_, spd, eff, _) = machine_addon_stats(st.machines[idx])
     let mp: i32 = clamp_i32((50i32 * eff) / 100i32, 5i32, 500i32)
@@ -630,9 +941,26 @@ priv fn tick_stasis_chamber(mut st: LiveState, idx: u64) needs { marrow.WorldRea
                     let _ = marrow.WorldWrite.player_effect(eids[i].bits, id_h("minecraft:slowness"), 25i32, 135u8, true, false)
                     if (next_rng(mut st) & 1u64) == 0u64 { let _ = marrow.WorldWrite.entity_heal(eids[i], 1.0f32) }
                 } else {
+                    let set_m: u32 = marrow.ENT_CTRL_NO_AI | marrow.ENT_CTRL_NO_GRAVITY
+                        | (if st.cfg.disable_boss_bars { marrow.ENT_CTRL_HIDE_BOSS_BAR } else { 0u32 })
+                    let clr_m: u32 = if st.cfg.disable_boss_bars { 0u32 } else { marrow.ENT_CTRL_HIDE_BOSS_BAR }
+                    if marrow.WorldWrite.entity_set_flags(eids[i], set_m, clr_m) {
+                        let exp: u64 = st.server_tick + 25u64
+                        let found: bool = false
+                        let fi: u64 = 0u64
+                        while fi < st.stasis_frozen.len() {
+                            if st.stasis_frozen[fi].entity_bits == eids[i].bits {
+                                st.stasis_frozen[fi].expire_tick = exp
+                                found = true; break
+                            }
+                            fi += 1u64
+                        }
+                        if !found && st.stasis_frozen.len() < 512u64 {
+                            st.stasis_frozen.push(StasisRec { entity_bits: eids[i].bits, expire_tick: exp })
+                        }
+                    }
                     let _ = marrow.WorldWrite.entity_stop_navigation(eids[i])
                     let _ = marrow.WorldWrite.entity_set_velocity(eids[i], 0.0f32, 0.0f32, 0.0f32)
-                    let _ = marrow.WorldWrite.player_effect(eids[i].bits, id_h("minecraft:slowness"), 25i32, 135u8, true, false)
                     if (next_rng(mut st) & 3u64) == 0u64 { let _ = marrow.WorldWrite.entity_heal(eids[i], 1.0f32) }
                 }
                 hit = true
@@ -771,8 +1099,7 @@ priv fn tick_enchant_extractor(mut st: LiveState, idx: u64) needs { marrow.World
     st.dirty = true
 }
 
-/// Enchantment Applicator: combines slot 0 + slot 1 (enchanted book or same item) consuming essence -> slot 2.
-/// Arbitrary modded enchantment compatibility/cost awaits `GAP-MA-04`.
+/// Enchantment Applicator: combines slot 0 + slot 1 using live `WorldRead.enchantment_check` and `item_meta_ex` repair cost.
 priv fn tick_enchant_applicator(mut st: LiveState, idx: u64) needs { marrow.WorldRead, marrow.WorldWrite } {
     let a: IfStack = st.machines[idx].slots[0u64]
     let b: IfStack = st.machines[idx].slots[1u64]
@@ -787,7 +1114,27 @@ priv fn tick_enchant_applicator(mut st: LiveState, idx: u64) needs { marrow.Worl
     let na: u64 = clamp_i32(marrow.WorldRead.item_enchantments_for(a.item_hash, a.meta_id, mut ea).to_i32(), 0i32, 16i32).to_u64()
     let nb: u64 = clamp_i32(marrow.WorldRead.item_enchantments_for(b.item_hash, b.meta_id, mut eb).to_i32(), 0i32, 16i32).to_u64()
     if nb == 0u64 { st.machines[idx].progress = 0i32; return }
-    let cost_mb: i32 = clamp_i32((nb.to_i32() * 200i32), 200i32, 64_000i32)
+    let a_is_book: bool = a.item_hash == id_h("minecraft:enchanted_book")
+    let rc_a: i32 = if marrow.WorldRead.item_meta_ex(a.item_hash, a.meta_id) is .Some(mx) { clamp_i32(mx.repair_cost, 0i32, 100i32) } else { 0i32 }
+    let rc_b: i32 = if marrow.WorldRead.item_meta_ex(b.item_hash, b.meta_id) is .Some(mx) { clamp_i32(mx.repair_cost, 0i32, 100i32) } else { 0i32 }
+    let any_ok: bool = false
+    let lvl_cost: i32 = rc_a + rc_b
+    let cj: u64 = 0u64
+    while cj < nb {
+        let ce: marrow.ItemEnchantment = eb[cj]
+        let ok_e: bool = if marrow.WorldRead.enchantment_check(a.item_hash, a.meta_id, ce.hash) is .Some(chk) {
+            (a_is_book || chk.can_enchant) && chk.compatible
+        } else {
+            true
+        }
+        if ok_e {
+            any_ok = true
+            lvl_cost += clamp_i32(ce.level.to_i32(), 1i32, 20i32) * 2i32
+        }
+        cj += 1u64
+    }
+    if !any_ok { st.machines[idx].progress = 0i32; return }
+    let cost_mb: i32 = clamp_i32(lvl_cost * 100i32, 200i32, 64_000i32)
     if st.machines[idx].tank_a.amount < cost_mb { return }
     let (_, spd, eff, _) = machine_addon_stats(st.machines[idx])
     let mp: i32 = clamp_i32((50i32 * eff) / 100i32, 5i32, 500i32)
@@ -804,8 +1151,12 @@ priv fn tick_enchant_applicator(mut st: LiveState, idx: u64) needs { marrow.Worl
     let j: u64 = 0u64
     while j < nb {
         let e: marrow.ItemEnchantment = eb[j]
-        let (ml, _) = vanilla_enchant_meta(e.hash)
-        let cap: u32 = if st.cfg.ignore_enchant_max_levels { 255u32 } else { ml.to_u32() }
+        let (vml, _) = vanilla_enchant_meta(e.hash)
+        let (ok_e, ml): (bool, u32) = if marrow.WorldRead.enchantment_check(a.item_hash, a.meta_id, e.hash) is .Some(chk) {
+            ((a_is_book || chk.can_enchant) && chk.compatible, if chk.max_level > 0u8 { chk.max_level.to_u32() } else { vml.to_u32() })
+        } else { (true, vml.to_u32()) }
+        if !ok_e { j += 1u64; continue }
+        let cap: u32 = if st.cfg.ignore_enchant_max_levels { 255u32 } else { ml }
         let hit: bool = false
         let k: u64 = 0u64
         while k < mc {
@@ -831,6 +1182,7 @@ priv fn tick_enchant_applicator(mut st: LiveState, idx: u64) needs { marrow.Worl
     st.machines[idx].slots[0u64] = stack_new(a.item_hash, a.count - 1i32, a.meta_id)
     st.machines[idx].slots[1u64] = stack_new(b.item_hash, b.count - 1i32, b.meta_id)
     st.machines[idx].slots[2u64] = stack_new(a.item_hash, 1i32, nmid)
+    cache_meta_id(mut st, nmid)
     st.dirty = true
 }
 
@@ -847,14 +1199,338 @@ priv fn tick_infinity_charger(mut st: LiveState, idx: u64) needs { marrow.WorldR
     d.energy = d.energy + mv
     let .Some(nmid) = write_infinity_meta(cur.meta_id, d) else { return }
     st.machines[idx].slots[0u64] = stack_new(cur.item_hash, 1i32, nmid)
+    cache_meta_id(mut st, nmid)
     if !st.cfg.free_energy { st.machines[idx].energy -= mv }
     st.dirty = true
 }
 
-/// Dispatches Agriculture & Husbandry and Misc machines.
-/// Machines whose core action awaits a Marrow SDK primitive (`animal_feeder` -> `GAP-AA-02`,
-/// `marine_fisher` -> `GAP-IF-04`, `mechanical_dirt` -> `GAP-IF-07`, `potion_brewer` -> `GAP-IF-05`,
-/// `enchantment_factory` -> `GAP-IF-06`) keep real GUI/inventory/tank/energy/sharing without faking output.
+/// Exact upstream `EnchantmentApplicatorTile.getEssenceConsumed(level)` (vanilla XP-to-level * 20 mB).
+@budget(max_heap_allocs: 0)
+pub fn essence_for_level(level: i32) -> i32 {
+    if level <= 0i32 { return 0i32 }
+    let l: f64 = clamp_i32(level, 1i32, 100i32).to_f64()
+    let xp: i64 = if level <= 16i32 {
+        (l * l + 6.0 * l).to_i64()
+    } else if level <= 31i32 {
+        (2.5 * l * l - 40.5 * l + 360.0).to_i64()
+    } else {
+        (4.5 * l * l - 162.5 * l + 2220.0).to_i64()
+    }
+    clamp_i64(xp * 20i64, 0i64, 0x7FFF_FFFFi64).to_i32()
+}
+
+/// Checks or drains `amount` mB of `essence` from `st.machines[idx].tank_a` plus an optional fluid tank directly above (matching upstream).
+priv fn consume_essence_with_above(mut st: LiveState, idx: u64, amount: i32, simulate: bool) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    if amount <= 0i32 { return true }
+    let ess_h: u64 = if_hash("essence")
+    let own: i32 = tank_drain(mut st.machines[idx].tank_a, ess_h, amount, true)
+    let need_above: i32 = amount - own
+    let above: BlockCoord = coord_step(st.machines[idx].pos, DIR_UP, 1i32)
+    if need_above > 0i32 {
+        let (_, _, got_a) = world_fluid_extract(mut st, above, DIR_DOWN, ess_h, need_above, true)
+        if got_a < need_above { return false }
+    }
+    if !simulate {
+        if own > 0i32 { let _ = tank_drain(mut st.machines[idx].tank_a, ess_h, own, false) }
+        if need_above > 0i32 { let _ = world_fluid_extract(mut st, above, DIR_DOWN, ess_h, need_above, false) }
+    }
+    true
+}
+
+/// Marine Fisher: requires >= 9 water source blocks in the 3x3 below; rolls `minecraft:gameplay/fishing` (2% `fishing/treasure`).
+priv fn tick_marine_fisher(mut st: LiveState, idx: u64) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let (_, spd, eff, _) = machine_addon_stats(st.machines[idx])
+    let mp: i32 = clamp_i32((100i32 * eff) / 100i32, 10i32, 1000i32)
+    st.machines[idx].max_progress = mp
+    st.machines[idx].progress += 2i32 * spd
+    if st.machines[idx].progress < mp { return }
+    st.machines[idx].progress = 0i32
+    if !machine_has_fe(st.machines[idx], 5000i64, st.cfg) { return }
+    let pos: BlockCoord = st.machines[idx].pos
+    let bx: IntBox = compute_range_box(pos, st.machines[idx].facing, MK_MARINE_FISHER, 0i32)
+    let water_h: u64 = id_h("minecraft:water")
+    let sources: i32 = 0i32
+    let wy: i32 = bx.y0
+    while wy <= bx.y1 {
+        let wx: i32 = bx.x0
+        while wx <= bx.x1 {
+            let wz: i32 = bx.z0
+            while wz <= bx.z1 {
+                let sid: u32 = marrow.WorldRead.get_block(pos.dim, wx, wy, wz)
+                if sid != 0u32 && sid != marrow.BLOCK_UNLOADED {
+                    if marrow.WorldRead.block_meta(sid) is .Some(bm) {
+                        if bm.fluid_hash == water_h && (bm.flags & marrow.BLOCK_META_FLUID_SOURCE) != 0u8 {
+                            sources += 1i32
+                        }
+                    }
+                }
+                wz += 1i32
+            }
+            wx += 1i32
+        }
+        wy += 1i32
+    }
+    if sources < 9i32 { return }
+    let has_space: bool = false
+    let si: u64 = 0u64
+    while si < 18u64 { if stack_is_empty(st.machines[idx].slots[si]) { has_space = true; break }; si += 1u64 }
+    if !has_space { return }
+    let is_treasure: bool = (next_rng(mut st) % 100u64) < 2u64
+    let tbl: u64 = if is_treasure { id_h("minecraft:gameplay/fishing/treasure") } else { id_h("minecraft:gameplay/fishing") }
+    let orig: marrow.Vec3d = marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64(), z: pos.z.to_f64() + 0.5 }
+    let lbuf: [marrow.LootStack; 8] = [marrow.loot_stack_empty(); 8]
+    let ln: u32 = marrow.WorldWrite.roll_loot_table(
+        pos.dim, tbl, marrow.LOOT_SET_FISHING, orig, ai.ENTITY_NULL,
+        id_h("minecraft:fishing_rod"), 0u32, 0.0f32, 0u32, mut lbuf,
+    )
+    let lim: u64 = if ln.to_u64() > 8u64 { 8u64 } else { ln.to_u64() }
+    let k: u64 = 0u64
+    while k < lim {
+        let ls: marrow.LootStack = lbuf[k]
+        if ls.item_hash != 0u64 && ls.count > 0u32 && ls.meta_id != marrow.META_ID_INVALID {
+            let sk: IfStack = stack_new(ls.item_hash, clamp_i64(ls.count.to_i64(), 1i64, 0x3FFF_FFFFi64).to_i32(), ls.meta_id)
+            let ms: i32 = item_max_stack(sk.item_hash, sk.meta_id)
+            let put: i32 = slots_insert(mut st.machines[idx], 0u64, 18u64, sk, ms, false)
+            cache_meta_id(mut st, sk.meta_id)
+            if put < sk.count {
+                drop_stack_or_queue(mut st, pos, stack_new(sk.item_hash, sk.count - put, sk.meta_id))
+            }
+        }
+        k += 1u64
+    }
+    let _ = machine_spend_fe(mut st.machines[idx], 5000i64, st.cfg)
+    st.dirty = true
+}
+
+/// Enchantment Factory: enchants slot 0 (unenchanted item or `minecraft:book`) at `aux_i32` (`1..=100`) using `enchant_item_random`.
+priv fn tick_enchant_factory(mut st: LiveState, idx: u64) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let cur: IfStack = st.machines[idx].slots[0u64]
+    let lvl: i32 = clamp_i32(st.machines[idx].aux_i32, 1i32, 100i32)
+    if stack_is_empty(cur) || !stack_is_empty(st.machines[idx].slots[1u64]) || cur.item_hash == id_h("minecraft:enchanted_book") {
+        st.machines[idx].progress = 0i32; return
+    }
+    let ebuf: [marrow.ItemEnchantment; 1] = [marrow.ItemEnchantment { hash: 0u64, level: 0u32 }]
+    if marrow.WorldRead.item_enchantments_for(cur.item_hash, cur.meta_id, mut ebuf) > 0u32 {
+        st.machines[idx].progress = 0i32; return
+    }
+    if cur.item_hash != id_h("minecraft:book") {
+        if marrow.WorldRead.item_meta_ex(cur.item_hash, cur.meta_id) is .Some(mx) {
+            if !mx.enchantable { st.machines[idx].progress = 0i32; return }
+        }
+    }
+    let cost_mb: i32 = essence_for_level(lvl)
+    if !consume_essence_with_above(mut st, idx, cost_mb, true) { return }
+    let (_, spd, eff, _) = machine_addon_stats(st.machines[idx])
+    let mp: i32 = clamp_i32((50i32 * eff) / 100i32, 5i32, 500i32)
+    st.machines[idx].max_progress = mp
+    if !machine_spend_fe(mut st.machines[idx], 40i64 * spd.to_i64(), st.cfg) { return }
+    st.machines[idx].progress += spd
+    if st.machines[idx].progress < mp { return }
+    st.machines[idx].progress = 0i32
+    let seed: u64 = next_rng(mut st)
+    let res_sh: marrow.StackHandle = marrow.WorldWrite.enchant_item_random(
+        st.machines[idx].pos.dim,
+        make_stack_handle(cur.item_hash, 1u32, cur.meta_id),
+        lvl,
+        id_h("minecraft:in_enchanting_table"),
+        if seed == 0u64 { 1u64 } else { seed },
+    )
+    let res: IfStack = stack_from_handle(res_sh)
+    if stack_is_empty(res) { return }
+    if !consume_essence_with_above(mut st, idx, cost_mb, false) { return }
+    st.machines[idx].slots[0u64] = stack_new(cur.item_hash, cur.count - 1i32, cur.meta_id)
+    st.machines[idx].slots[1u64] = stack_new(res.item_hash, 1i32, res.meta_id)
+    cache_meta_id(mut st, res.meta_id)
+    st.dirty = true
+}
+
+/// Potion Brewer: fills up to 3 water bottles (state 0, 1000 mB water) then chains reagents 0..5 via live `WorldRead.match_brewing`.
+priv fn tick_potion_brewer(mut st: LiveState, idx: u64) needs { marrow.WorldRead, marrow.WorldWrite } {
+    // Refill blaze fuel bar (0..100) from slot 6.
+    if st.machines[idx].aux_i32 <= 80i32 && st.machines[idx].slots[6u64].item_hash == id_h("minecraft:blaze_powder") {
+        let cur: IfStack = st.machines[idx].slots[6u64]
+        st.machines[idx].slots[6u64] = stack_new(cur.item_hash, cur.count - 1i32, cur.meta_id)
+        st.machines[idx].aux_i32 = clamp_i32(st.machines[idx].aux_i32 + 20i32, 0i32, 100i32)
+        st.dirty = true
+    }
+    let out_empty: bool = stack_is_empty(st.machines[idx].slots[8u64])
+        && stack_is_empty(st.machines[idx].slots[9u64])
+        && stack_is_empty(st.machines[idx].slots[10u64])
+    if out_empty { st.machines[idx].mode_a = 0u8 }
+    let state: u8 = st.machines[idx].mode_a
+    let dim: i32 = st.machines[idx].pos.dim
+    let can: bool = false
+    if state == 0u8 {
+        can = st.machines[idx].tank_a.amount >= 1000i32
+            && st.machines[idx].slots[7u64].item_hash == id_h("minecraft:glass_bottle")
+            && st.machines[idx].slots[7u64].count > 0i32
+    } else if st.machines[idx].aux_i32 > 0i32 {
+        let rs: u64 = ((state - 1u8) % 6u8).to_u64()
+        let reag: IfStack = st.machines[idx].slots[rs]
+        if !stack_is_empty(reag) {
+            let rsh: marrow.StackHandle = make_stack_handle(reag.item_hash, 1u32, reag.meta_id)
+            let oi: u64 = 8u64
+            while oi < 11u64 {
+                let pot: IfStack = st.machines[idx].slots[oi]
+                if !stack_is_empty(pot) {
+                    let out_sh: marrow.StackHandle = marrow.WorldRead.match_brewing(dim, make_stack_handle(pot.item_hash, 1u32, pot.meta_id), rsh)
+                    if !marrow.stack_handle_is_empty(out_sh) { can = true; break }
+                }
+                oi += 1u64
+            }
+        }
+    }
+    if !can { st.machines[idx].progress = 0i32; return }
+    let (_, spd, eff, _) = machine_addon_stats(st.machines[idx])
+    let mp: i32 = clamp_i32((40i32 * eff) / 100i32, 5i32, 500i32)
+    st.machines[idx].max_progress = mp
+    if !machine_spend_fe(mut st.machines[idx], 40i64 * spd.to_i64(), st.cfg) { return }
+    st.machines[idx].progress += spd
+    if st.machines[idx].progress < mp { return }
+    st.machines[idx].progress = 0i32
+
+    if state == 0u8 {
+        let wb_mid: u32 = marrow.WorldWrite.component_intern_snbt(0u32, marrow.SNBT_ITEM_COMPONENTS, "{\"minecraft:potion_contents\":{potion:\"minecraft:water\"}}")
+        if wb_mid == marrow.META_ID_INVALID { return }
+        let bcur: IfStack = st.machines[idx].slots[7u64]
+        let cnt: i32 = if bcur.count > 3i32 { 3i32 } else { bcur.count }
+        let bi: i32 = 0i32
+        while bi < cnt {
+            st.machines[idx].slots[(8i32 + bi).to_u64()] = stack_new(id_h("minecraft:potion"), 1i32, wb_mid)
+            bi += 1i32
+        }
+        cache_meta_id(mut st, wb_mid)
+        st.machines[idx].slots[7u64] = stack_new(bcur.item_hash, bcur.count - cnt, bcur.meta_id)
+        let _ = tank_drain(mut st.machines[idx].tank_a, id_h("minecraft:water"), 1000i32, false)
+        st.machines[idx].mode_a = 1u8
+        st.dirty = true
+        return
+    }
+    let rs: u64 = ((state - 1u8) % 6u8).to_u64()
+    let reag: IfStack = st.machines[idx].slots[rs]
+    if stack_is_empty(reag) { return }
+    let rsh: marrow.StackHandle = make_stack_handle(reag.item_hash, 1u32, reag.meta_id)
+    let brewed: bool = false
+    let oi: u64 = 8u64
+    while oi < 11u64 {
+        let pot: IfStack = st.machines[idx].slots[oi]
+        if !stack_is_empty(pot) {
+            let res: IfStack = stack_from_handle(marrow.WorldRead.match_brewing(dim, make_stack_handle(pot.item_hash, 1u32, pot.meta_id), rsh))
+            if !stack_is_empty(res) {
+                st.machines[idx].slots[oi] = stack_new(res.item_hash, 1i32, res.meta_id)
+                cache_meta_id(mut st, res.meta_id)
+                brewed = true
+            }
+        }
+        oi += 1u64
+    }
+    if brewed {
+        st.machines[idx].slots[rs] = stack_new(reag.item_hash, reag.count - 1i32, reag.meta_id)
+        st.machines[idx].aux_i32 = clamp_i32(st.machines[idx].aux_i32 - 1i32, 0i32, 100i32)
+        let next_st: u8 = state + 1u8
+        st.machines[idx].mode_a = if next_st >= 7u8 { 1u8 } else { next_st }
+        st.dirty = true
+    }
+}
+
+/// Mechanical Dirt: equalizes meat/FE with adjacent Mechanical Dirt and spawns weighted biome/structure `MONSTER` mobs in the dark (20 mB meat).
+priv fn tick_mechanical_dirt(mut st: LiveState, idx: u64) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let pos: BlockCoord = st.machines[idx].pos
+    if (st.server_tick % 10u64) == 0u64 {
+        let f: u8 = 2u8
+        while f <= 5u8 {
+            if find_machine(st.machines.view_of(), coord_step(pos, f, 1i32)) is .Some(ni) {
+                if st.machines[ni].kind == MK_MECHANICAL_DIRT {
+                    let dm: i32 = st.machines[idx].tank_a.amount - st.machines[ni].tank_a.amount
+                    if dm > 1i32 {
+                        let mv: i32 = dm / 2i32
+                        let _ = tank_drain(mut st.machines[idx].tank_a, if_hash("meat"), mv, false)
+                        let _ = tank_fill(mut st.machines[ni].tank_a, if_hash("meat"), mv, false)
+                    }
+                    let de: i64 = st.machines[idx].energy - st.machines[ni].energy
+                    if de > 1i64 {
+                        let mv: i64 = if de > 2000i64 { 1000i64 } else { de / 2i64 }
+                        st.machines[idx].energy -= mv
+                        st.machines[ni].energy += mv
+                    }
+                }
+            }
+            f += 1u8
+        }
+    }
+    let (_, spd, eff, _) = machine_addon_stats(st.machines[idx])
+    let powered: bool = machine_has_fe(st.machines[idx], 1000i64, st.cfg)
+    let mp: i32 = clamp_i32((100i32 * eff) / 100i32, 10i32, 1000i32)
+    st.machines[idx].max_progress = mp
+    st.machines[idx].progress += spd * (if powered { 10i32 } else { 5i32 })
+    if st.machines[idx].progress < mp { return }
+    st.machines[idx].progress = 0i32
+    if st.machines[idx].tank_a.amount < 20i32 { return }
+    if (next_rng(mut st) % 10u64) != 0u64 { return }
+    let is_day: bool = false
+    if marrow.WorldRead.world_info(pos.dim) is .Some(wi) {
+        if wi.difficulty == marrow.DIFFICULTY_PEACEFUL { return }
+        let tod: i64 = ((wi.day_time % 24_000i64) + 24_000i64) % 24_000i64
+        is_day = tod < 12_542i64 || tod > 23_460i64
+    }
+    let ay: i32 = pos.y + 1i32
+    if !is_air_state(marrow.WorldRead.get_block(pos.dim, pos.x, ay, pos.z))
+        || !is_air_state(marrow.WorldRead.get_block(pos.dim, pos.x, ay + 1i32, pos.z)) { return }
+    let (bl, sl) = marrow.WorldRead.light_at(pos.dim, pos.x, ay, pos.z)
+    if bl > 7u8 || (is_day && sl > 7u8) { return }
+    if is_day && sl > 0u8 && marrow.WorldRead.sees_sky(pos.dim, pos.x, ay, pos.z) { return }
+    let eids: [ai.EntityId; 16] = [ai.ENTITY_NULL; 16]
+    let en: u32 = marrow.WorldRead.entity_query_box(
+        pos.dim,
+        marrow.Vec3d { x: (pos.x - 3i32).to_f64(), y: (pos.y - 3i32).to_f64(), z: (pos.z - 3i32).to_f64() },
+        marrow.Vec3d { x: (pos.x + 4i32).to_f64(), y: (pos.y + 4i32).to_f64(), z: (pos.z + 4i32).to_f64() },
+        mut eids,
+    )
+    let mob_cnt: u32 = 0u32
+    let ei: u64 = 0u64
+    while ei < en.to_u64() && ei < 16u64 {
+        if marrow.WorldRead.entity_details(eids[ei]) is .Some(ed) {
+            if (ed.flags & marrow.ED_FLAG_MOB) != 0u32 { mob_cnt += 1u32 }
+        }
+        ei += 1u64
+    }
+    if mob_cnt > 10u32 { return }
+    let mbuf: [marrow.MobSpawnEntry; 64] = [marrow.mob_spawn_entry_empty(); 64]
+    let mn: u32 = marrow.WorldRead.biome_mobs_at(pos.dim, pos.x, ay, pos.z, marrow.MOB_CAT_MONSTER, mut mbuf)
+    let lim: u64 = if mn.to_u64() > 64u64 { 64u64 } else { mn.to_u64() }
+    let total_w: u64 = 0u64
+    let k: u64 = 0u64
+    while k < lim {
+        if mbuf[k].type_hash != 0u64 && mbuf[k].weight > 0u32 { total_w += mbuf[k].weight.to_u64() }
+        k += 1u64
+    }
+    if total_w == 0u64 { return }
+    let pick: u64 = next_rng(mut st) % total_w
+    let acc: u64 = 0u64
+    let chosen: u64 = 0u64
+    k = 0u64
+    while k < lim {
+        if mbuf[k].type_hash != 0u64 && mbuf[k].weight > 0u32 {
+            acc += mbuf[k].weight.to_u64()
+            if pick < acc { chosen = mbuf[k].type_hash; break }
+        }
+        k += 1u64
+    }
+    if chosen == 0u64 { return }
+    let spawned: ai.EntityId = marrow.WorldWrite.spawn_entity_nbt(
+        pos.dim,
+        marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: ay.to_f64() + 0.01, z: pos.z.to_f64() + 0.5 },
+        chosen,
+        "{}",
+    )
+    if spawned.bits != 0u64 {
+        let _ = tank_drain(mut st.machines[idx].tank_a, if_hash("meat"), 20i32, false)
+        if powered { let _ = machine_spend_fe(mut st.machines[idx], 1000i64, st.cfg) }
+        st.dirty = true
+    }
+}
+
+/// Dispatches all Agriculture & Husbandry, Resource, and Misc world-interacting machines.
 pub fn tick_world_machine(mut st: LiveState, idx: u64) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
     let k: u8 = st.machines[idx].kind
     if k == MK_SEWER { tick_sewer(mut st, idx) }
@@ -866,6 +1542,7 @@ pub fn tick_world_machine(mut st: LiveState, idx: u64) needs { marrow.WorldRead,
     else if k == MK_SIM_HYDROPONIC_BED { tick_sim_hydroponic_bed(mut st, idx) }
     else if k == MK_ANIMAL_BABY_SEP { tick_animal_baby_sep(mut st, idx) }
     else if k == MK_ANIMAL_RANCHER { tick_animal_rancher(mut st, idx) }
+    else if k == MK_ANIMAL_FEEDER { tick_animal_feeder(mut st, idx) }
     else if k == MK_MOB_SLAUGHTER { tick_mob_slaughter(mut st, idx) }
     else if k == MK_MOB_CRUSHER { tick_mob_crusher(mut st, idx) }
     else if k == MK_MOB_DUPLICATOR { tick_mob_duplicator(mut st, idx) }
@@ -875,35 +1552,11 @@ pub fn tick_world_machine(mut st: LiveState, idx: u64) needs { marrow.WorldRead,
     else if k == MK_ENCHANT_SORTER { tick_enchant_sorter(mut st, idx) }
     else if k == MK_ENCHANT_EXTRACTOR { tick_enchant_extractor(mut st, idx) }
     else if k == MK_ENCHANT_APPLICATOR { tick_enchant_applicator(mut st, idx) }
+    else if k == MK_ENCHANT_FACTORY { tick_enchant_factory(mut st, idx) }
+    else if k == MK_MARINE_FISHER { tick_marine_fisher(mut st, idx) }
     else if k == MK_INFINITY_CHARGER { tick_infinity_charger(mut st, idx) }
-    else if k == MK_MECHANICAL_DIRT {
-        // Share meat & FE with adjacent mechanical dirt (spawning awaits GAP-IF-07 biome_mobs_at).
-        if (st.server_tick % 10u64) == 0u64 {
-            let pos: BlockCoord = st.machines[idx].pos
-            let f: u8 = 2u8
-            while f <= 5u8 {
-                if find_machine(st.machines.view_of(), coord_step(pos, f, 1i32)) is .Some(ni) {
-                    if st.machines[ni].kind == MK_MECHANICAL_DIRT {
-                        let dm: i32 = st.machines[idx].tank_a.amount - st.machines[ni].tank_a.amount
-                        if dm > 1i32 {
-                            let mv: i32 = dm / 2i32
-                            let _ = tank_drain(mut st.machines[idx].tank_a, if_hash("meat"), mv, false)
-                            let _ = tank_fill(mut st.machines[ni].tank_a, if_hash("meat"), mv, false)
-                        }
-                    }
-                }
-                f += 1u8
-            }
-        }
-    } else if k == MK_POTION_BREWER {
-        // Refill blaze fuel bar from slot 6 (brewing mix awaits GAP-IF-05 match_brewing).
-        if st.machines[idx].aux_i32 <= 80i32 && st.machines[idx].slots[6u64].item_hash == id_h("minecraft:blaze_powder") {
-            let cur: IfStack = st.machines[idx].slots[6u64]
-            st.machines[idx].slots[6u64] = stack_new(cur.item_hash, cur.count - 1i32, cur.meta_id)
-            st.machines[idx].aux_i32 = clamp_i32(st.machines[idx].aux_i32 + 20i32, 0i32, 100i32)
-            st.dirty = true
-        }
-    }
+    else if k == MK_MECHANICAL_DIRT { tick_mechanical_dirt(mut st, idx) }
+    else if k == MK_POTION_BREWER { tick_potion_brewer(mut st, idx) }
 }
 
 /// Applies the `conveyor` blockstate (`facing` + `type`) in the world.
@@ -929,6 +1582,7 @@ pub fn update_conveyor_slope(mut st: LiveState, idx: u64) needs { marrow.WorldRe
     if nt != st.machines[idx].mode_a {
         st.machines[idx].mode_a = nt
         sync_conveyor_state(st.machines[idx])
+        sync_dynamic_shape(st.machines[idx])
         st.dirty = true
     }
 }
@@ -955,7 +1609,12 @@ pub fn tick_conveyor(mut st: LiveState, idx: u64) needs { marrow.WorldRead, marr
                 if !stack_is_empty(taken) {
                     let dp: marrow.Vec3d = marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64() + 0.2, z: pos.z.to_f64() + 0.5 }
                     let dv: marrow.Vec3d = marrow.Vec3d { x: dx.to_f64() * 0.08, y: 0.0, z: dz.to_f64() * 0.08 }
-                    let _ = marrow.WorldWrite.drop_item_ex(pos.dim, dp, dv, make_stack_handle(taken.item_hash, taken.count.to_u32(), taken.meta_id), 10i32)
+                    if !marrow.WorldWrite.drop_item_ex(pos.dim, dp, dv, make_stack_handle(taken.item_hash, taken.count.to_u32(), taken.meta_id), 10i32) {
+                        let back: i32 = world_item_insert(mut st, np, dir_opp(sf), taken, false)
+                        if back < taken.count {
+                            drop_stack_or_queue(mut st, pos, stack_new(taken.item_hash, taken.count - back, taken.meta_id))
+                        }
+                    }
                 }
             }
             sf += 1u8
@@ -965,7 +1624,7 @@ pub fn tick_conveyor(mut st: LiveState, idx: u64) needs { marrow.WorldRead, marr
     // 2. Query entities on the conveyor
     let eids: [ai.EntityId; 32] = [ai.EntityId { bits: 0u64 }; 32]
     let mn: marrow.Vec3d = marrow.Vec3d { x: pos.x.to_f64(), y: pos.y.to_f64(), z: pos.z.to_f64() }
-    let mx: marrow.Vec3d = marrow.Vec3d { x: (pos.x + 1i32).to_f64(), y: pos.y.to_f64() + 1.0, z: (pos.z + 1i32).to_f64() }
+    let mx: marrow.Vec3d = marrow.Vec3d { x: (pos.x + 1i32).to_f64(), y: pos.y.to_f64() + (if is_up { 1.3 } else { 1.0 }), z: (pos.z + 1i32).to_f64() }
     let n: u32 = marrow.WorldRead.entity_query_box(pos.dim, mn, mx, mut eids)
     let detected: bool = false
     let i: u64 = 0u64
@@ -991,7 +1650,7 @@ pub fn tick_conveyor(mut st: LiveState, idx: u64) needs { marrow.WorldRead, marr
                     if !stack_is_empty(took) {
                         let put: i32 = world_item_insert(mut st, np, dir_opp(sf), took, false)
                         if put < took.count {
-                            drop_stack_at(pos.dim, marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64() + 0.2, z: pos.z.to_f64() + 0.5 }, stack_new(took.item_hash, took.count - put, took.meta_id))
+                            drop_stack_or_queue(mut st, pos, stack_new(took.item_hash, took.count - put, took.meta_id))
                         }
                         if took.count >= cur.count { handled = true }
                     }
@@ -1023,13 +1682,20 @@ pub fn tick_conveyor(mut st: LiveState, idx: u64) needs { marrow.WorldRead, marr
         }
 
         if !handled {
-            let vy: f32 = if is_up { 0.26f32 } else { 0.0f32 }
-            // Gently center laterally along the belt axis.
+            let vy: f32 = if is_up { if fast { 0.42f32 } else { 0.34f32 } } else { 0.0f32 }
+            // Gently center laterally along the belt axis and clear the upper lip on ascending ramps.
             let cx: f32 = 0.0f32
             let cz: f32 = 0.0f32
             if marrow.WorldRead.entity_get(eid) is .Some(ei) {
                 if dx == 0i32 { cx = ((pos.x.to_f64() + 0.5 - ei.pos.x) * 0.25).to_f32() }
                 if dz == 0i32 { cz = ((pos.z.to_f64() + 0.5 - ei.pos.z) * 0.25).to_f32() }
+                if is_up && ei.pos.y < pos.y.to_f64() + 1.08 {
+                    let prog: f64 = if dx > 0i32 { ei.pos.x - pos.x.to_f64() }
+                        else if dx < 0i32 { (pos.x + 1i32).to_f64() - ei.pos.x }
+                        else if dz > 0i32 { ei.pos.z - pos.z.to_f64() }
+                        else { (pos.z + 1i32).to_f64() - ei.pos.z }
+                    if prog > 0.6 { vy = 0.42f32 }
+                }
             }
             let _ = marrow.WorldWrite.entity_set_velocity(eid, dx.to_f32() * speed + cx, vy, dz.to_f32() * speed + cz)
         }
@@ -1112,7 +1778,7 @@ pub fn tick_transporter(mut st: LiveState, idx: u64) needs { marrow.WorldRead, m
                 // World transporter EXTRACT: drops 1 item from neighbor into transporter space.
                 let taken: IfStack = world_item_extract_filtered(mut st, sp, sopp, src.filter, 1i32, false)
                 if !stack_is_empty(taken) {
-                    drop_stack_at(pos.dim, marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64() + 0.5, z: pos.z.to_f64() + 0.5 }, taken)
+                    drop_stack_or_queue(mut st, pos, taken)
                 }
             }
         } else if src.kind == TR_WORLD && src.action == TRA_INSERT {
@@ -1131,7 +1797,10 @@ pub fn tick_transporter(mut st: LiveState, idx: u64) needs { marrow.WorldRead, m
                     if can > 0i32 {
                         let took: IfStack = stack_from_handle(marrow.WorldWrite.entity_item_take(eids[i], can.to_u32()))
                         if !stack_is_empty(took) {
-                            let _ = world_item_insert(mut st, dp, dir_opp(sf), took, false)
+                            let put: i32 = world_item_insert(mut st, dp, dir_opp(sf), took, false)
+                            if put < took.count {
+                                drop_stack_or_queue(mut st, pos, stack_new(took.item_hash, took.count - put, took.meta_id))
+                            }
                         }
                     }
                 }
@@ -1142,8 +1811,8 @@ pub fn tick_transporter(mut st: LiveState, idx: u64) needs { marrow.WorldRead, m
     }
 }
 
-/// Ticks active placed `infinity_nuke` entities (arming -> charging -> progressive spherical carve + sounds).
-/// Note: vanilla `WorldWrite.explode` shockwave awaits `GAP-SW-03`; stoppable looping sound awaits `GAP-IJ-03`.
+/// Ticks active placed `infinity_nuke` entities (arming -> charging -> `WorldWrite.explode` + progressive spherical carve).
+/// Looping/stoppable `nuke_charging` and `nuke_explosion` voices are driven on the client by `sync_nuke_voices`.
 pub fn tick_nukes(mut st: LiveState) needs { marrow.WorldRead, marrow.WorldWrite } {
     let i: u64 = 0u64
     while i < st.nukes.len() {
@@ -1151,9 +1820,7 @@ pub fn tick_nukes(mut st: LiveState) needs { marrow.WorldRead, marrow.WorldWrite
         let center: marrow.Vec3d = marrow.Vec3d { x: nk.pos.x.to_f64() + 0.5, y: nk.pos.y.to_f64() + 0.75, z: nk.pos.z.to_f64() + 0.5 }
         if nk.state == 1u8 {
             nk.ticks += 1i32
-            if nk.ticks == 20i32 {
-                marrow.WorldWrite.play_sound(if_hash("nuke_charging"), 0u64, nk.pos.dim, center, 1.0f32, 1.0f32, 0u16)
-            }
+            // Looping nuke_charging voice is started/modulated/stopped by sync_nuke_voices on the client.
             if (nk.ticks % 5i32) == 0i32 {
                 let _ = marrow.WorldWrite.spawn_particle(nk.pos.dim, id_h("minecraft:flame"), center, marrow.Vec3d { x: 0.4, y: 0.6, z: 0.4 }, 0.04f32, 4u32, 0u64, 0u32)
             }
@@ -1161,7 +1828,9 @@ pub fn tick_nukes(mut st: LiveState) needs { marrow.WorldRead, marrow.WorldWrite
                 nk.state = 2u8
                 nk.ticks = 0i32
                 nk.shell_r = 0i32
-                marrow.WorldWrite.play_sound(if_hash("nuke_explosion"), 0u64, nk.pos.dim, center, 1.0f32, 1.0f32, 0u16)
+                let epwr: f32 = if nk.radius.to_f32() > marrow.EXPLODE_MAX_POWER { marrow.EXPLODE_MAX_POWER } else { nk.radius.to_f32() }
+                let efl: u32 = if st.cfg.nuke_enabled { marrow.EXPLODE_BLOCKS } else { 0u32 }
+                let _ = marrow.WorldWrite.explode(nk.pos.dim, center.x, center.y, center.z, epwr, efl, ai.ENTITY_NULL)
                 let _ = marrow.WorldWrite.spawn_particle(nk.pos.dim, id_h("minecraft:explosion_emitter"), center, marrow.Vec3d { x: 1.0, y: 1.0, z: 1.0 }, 0.1f32, 3u32, 0u64, 0u32)
                 // Damage living entities inside blast radius.
                 let rf: f64 = nk.radius.to_f64()

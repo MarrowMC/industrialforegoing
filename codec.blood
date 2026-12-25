@@ -6,12 +6,17 @@ namespace industrialforegoing
 
 priv const ITEM_MAGIC: u32 = 0x3144_4649u32 // "IFD1"
 priv const SAVE_MAGIC: u32 = 0x3157_4649u32 // "IFW1"
-priv const SAVE_VERSION: u16 = 1u16
+priv const SAVE_VERSION_V1: u16 = 1u16
+priv const SAVE_VERSION: u16 = 2u16
 priv const MAX_SAVE_MACHINES: u32 = 16_384u32
 priv const MAX_SAVE_BACKPACKS: u32 = 4_096u32
 priv const MAX_SAVE_NUKES: u32 = 256u32
 priv const MAX_SAVE_EXTRACTIONS: u32 = 4_096u32
+priv const MAX_SAVE_PENDING_DROPS: u32 = 4_096u32
+priv const MAX_SAVE_META_BLOBS: u32 = 8_192u32
 priv const MAX_NAME_BYTES: u64 = 96u64
+/// Maximum captured mob SNBT byte length stored in `COMP_KEY_IF_MOB_SNBT` (matches `WorldWrite.spawn_entity_nbt` `SNBT_MAX_BYTES = 16384`, Marrow #907).
+pub const MAX_MOB_SNBT_BYTES: u64 = 16_384u64
 
 // `IfItemData.flags` bits
 /// Infinity item: `can_charge` is `false` when set (default = can charge).
@@ -115,7 +120,7 @@ pub struct IfItemData {
     pub fluid_mb: i32
     /// Selected `InfinityTier` (`0..=6`).
     pub selected_tier: u8
-    /// Sub-level A: Hammer beheading, Trident loyalty, Launcher plunger (`0`=release,`1`=capture,`2`=explosive), Backpack pickup mode.
+    /// Sub-level A: Hammer beheading, Trident loyalty, Launcher plunger (`0`=release,`1`=capture,`2`=damage), Backpack pickup mode.
     pub sub_a: u8
     /// Sub-level B: Trident riptide.
     pub sub_b: u8
@@ -358,9 +363,18 @@ pub fn read_item_data_from_mcp1(raw: [u8]) -> IfItemData {
     d
 }
 
-/// Writes `d` onto `base_raw` as an unwrapped canonical `MCP1` patch.
-/// `bar_permille`: `0..=1000` when `write_bar` is `true`.
-pub fn write_item_data_to_mcp1(base_raw: [u8], d: IfItemData, write_energy: bool, write_bar: bool, bar_permille: u32, bar_rgb: u32) -> Option<Vec<u8>> {
+/// Writes `d` (plus optional energy, primary/secondary `MITD` bars, and captured mob SNBT) as an unwrapped canonical `MCP1` patch.
+pub fn write_item_data_to_mcp1_ex(
+    base_raw: [u8],
+    d: IfItemData,
+    write_energy: bool,
+    write_bar: bool,
+    bar_permille: u32,
+    bar_rgb: u32,
+    write_fuel_bar: bool,
+    fuel_permille: u32,
+    mob_snbt: str,
+) -> Option<Vec<u8>> {
     let patch: component.ComponentPatch = if base_raw.is_empty() || component.is_empty_canonical_patch(base_raw) {
         component.ComponentPatch.new()
     } else {
@@ -388,8 +402,27 @@ pub fn write_item_data_to_mcp1(base_raw: [u8], d: IfItemData, write_energy: bool
         let bp: [u8; 5] = component.encode_bar_payload(w, bar_rgb)
         patch.set_key(component.KEY_BAR, bp)
     }
+    if write_fuel_bar {
+        let fpm: u32 = if fuel_permille > 1000u32 { 1000u32 } else { fuel_permille }
+        let fb4: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut fb4, 0u64, fpm)
+        patch.set_key(COMP_KEY_IF_FUEL_BAR, fb4)
+    }
+    if !mob_snbt.is_empty() {
+        let sb: Vec<u8> = std.bytes.of_str(mob_snbt)
+        if sb.len() > MAX_MOB_SNBT_BYTES { return .None }
+        patch.set_key(COMP_KEY_IF_MOB_SNBT, sb.view_of())
+    } else if (d.flags & IFF_HAS_MOB) == 0u16 {
+        let _ = patch.clear_key(COMP_KEY_IF_MOB_SNBT)
+    }
     if patch.is_empty() { return .Some(component.empty_patch_bytes()) }
     component.encode_patch_checked(patch)
+}
+
+/// Writes `d` onto `base_raw` as an unwrapped canonical `MCP1` patch.
+/// `bar_permille`: `0..=1000` when `write_bar` is `true`.
+pub fn write_item_data_to_mcp1(base_raw: [u8], d: IfItemData, write_energy: bool, write_bar: bool, bar_permille: u32, bar_rgb: u32) -> Option<Vec<u8>> {
+    write_item_data_to_mcp1_ex(base_raw, d, write_energy, write_bar, bar_permille, bar_rgb, false, 0u32, "")
 }
 
 /// Reads full canonical `MCP1` bytes for `meta_id` from the live host.
@@ -421,10 +454,33 @@ pub fn read_item_data(meta_id: u32) -> IfItemData needs { marrow.WorldRead } {
     read_item_data_from_mcp1(raw.view_of())
 }
 
-/// Writes `IfItemData` onto `base_meta_id` and returns the new interned `meta_id`.
-pub fn write_item_data(base_meta_id: u32, d: IfItemData, write_energy: bool, write_bar: bool, bar_permille: u32, bar_rgb: u32) -> Option<u32> needs { marrow.WorldRead, marrow.WorldWrite } {
-    let base_raw: Vec<u8> = read_host_mcp1(base_meta_id) ?? component.empty_patch_bytes()
-    let .Some(next) = write_item_data_to_mcp1(base_raw.view_of(), d, write_energy, write_bar, bar_permille, bar_rgb) else { return .None }
+/// Reads the captured mob UTF-8 SNBT snapshot from `meta_id` (`COMP_KEY_IF_MOB_SNBT`), if present.
+pub fn read_mob_snbt(meta_id: u32) -> Option<str> needs { marrow.WorldRead } {
+    if meta_id == 0u32 || meta_id == marrow.META_ID_INVALID { return .None }
+    let .Some(raw) = read_host_mcp1(meta_id) else { return .None }
+    let .Some(unwrapped) = component.unwrap_host_custom_data_mcp1(raw.view_of()) else { return .None }
+    let .Some(patch) = component.decode_patch(unwrapped.view_of()) else { return .None }
+    let .Some(sp) = patch.get_payload(COMP_KEY_IF_MOB_SNBT) else { return .None }
+    if sp.is_empty() || sp.len() > MAX_MOB_SNBT_BYTES { return .None }
+    let .Ok { value: s } = (try std.text.from_utf8_slice(sp)) else { return .None }
+    .Some(move s)
+}
+
+/// Writes `IfItemData` (with optional secondary fuel bar and mob SNBT) onto `base_meta_id`.
+pub fn write_item_data_ex(
+    base_meta_id: u32,
+    d: IfItemData,
+    write_energy: bool,
+    write_bar: bool,
+    bar_permille: u32,
+    bar_rgb: u32,
+    write_fuel_bar: bool,
+    fuel_permille: u32,
+    mob_snbt: str,
+) -> Option<u32> needs { marrow.WorldRead, marrow.WorldWrite } {
+    if base_meta_id == marrow.META_ID_INVALID { return .None }
+    let .Some(base_raw) = read_host_mcp1(base_meta_id) else { return .None }
+    let .Some(next) = write_item_data_to_mcp1_ex(base_raw.view_of(), d, write_energy, write_bar, bar_permille, bar_rgb, write_fuel_bar, fuel_permille, mob_snbt) else { return .None }
     if component.is_empty_canonical_patch(next.view_of()) {
         return .Some(component.META_ID_EMPTY)
     }
@@ -433,21 +489,225 @@ pub fn write_item_data(base_meta_id: u32, d: IfItemData, write_energy: bool, wri
     .Some(mid)
 }
 
-/// Writes an Infinity item's `IfItemData` plus `marrow:energy`, `industrialforegoing:bar`, and vanilla `custom_model_data` tier tint.
+/// Writes `IfItemData` onto `base_meta_id` and returns the new interned `meta_id`.
+pub fn write_item_data(base_meta_id: u32, d: IfItemData, write_energy: bool, write_bar: bool, bar_permille: u32, bar_rgb: u32) -> Option<u32> needs { marrow.WorldRead, marrow.WorldWrite } {
+    write_item_data_ex(base_meta_id, d, write_energy, write_bar, bar_permille, bar_rgb, false, 0u32, "")
+}
+
+/// Writes an Infinity item's `IfItemData` plus `marrow:energy`, dual `MITD` v2 bars, and vanilla `custom_model_data` tier tint.
 pub fn write_infinity_meta(base_meta_id: u32, d: IfItemData) -> Option<u32> needs { marrow.WorldRead, marrow.WorldWrite } {
     let unlocked: u8 = infinity_tier_for_power(d.energy)
     let rgb: u32 = infinity_tier_rgb(unlocked)
     let pm: u32 = infinity_bar_permille(d.energy)
-    let .Some(mid) = write_item_data(base_meta_id, d, true, true, pm, rgb) else { return .None }
-    // Merge vanilla `minecraft:custom_model_data` color for live 26.4.1 `items/infinity_*.json` tinting.
+    let fmb: i32 = clamp_i32(d.fluid_mb, 0i32, INFINITY_FUEL_CAP)
+    let fpm: u32 = ((fmb.to_i64() * 1000i64) / INFINITY_FUEL_CAP.to_i64()).to_u32()
+    let .Some(mid) = write_item_data_ex(base_meta_id, d, true, true, pm, rgb, true, fpm, "") else { return .None }
     let snbt: str = "{\"minecraft:custom_model_data\":{colors:[${rgb}]}}"
     let tinted: u32 = marrow.WorldWrite.component_intern_snbt(mid, marrow.SNBT_ITEM_COMPONENTS, snbt)
-    // Fail-closed: only adopt `tinted` if the host preserved our `MCP1` payload (see GAP-MA-07 for SimHost).
     if tinted != marrow.META_ID_INVALID && tinted != 0u32 {
         let chk: IfItemData = read_item_data(tinted)
         if chk.energy == d.energy && chk.backpack_id == d.backpack_id && chk.flags == d.flags { return .Some(tinted) }
     }
     .Some(mid)
+}
+
+/// Client-side interner for a pre-charged Infinity item creative-tab variant (`Ui.creative_tab_set_stacks`).
+pub fn build_infinity_meta_client(d: IfItemData) -> u32 needs { marrow.Ui } {
+    let unlocked: u8 = infinity_tier_for_power(d.energy)
+    let rgb: u32 = infinity_tier_rgb(unlocked)
+    let pm: u32 = infinity_bar_permille(d.energy)
+    let fmb: i32 = clamp_i32(d.fluid_mb, 0i32, INFINITY_FUEL_CAP)
+    let fpm: u32 = ((fmb.to_i64() * 1000i64) / INFINITY_FUEL_CAP.to_i64()).to_u32()
+    let empty: [u8; 0] = []
+    let .Some(raw) = write_item_data_to_mcp1_ex(empty, d, true, true, pm, rgb, true, fpm, "") else { return 0u32 }
+    let mid: u32 = marrow.Ui.component_intern_client(raw.view_of())
+    if mid == marrow.META_ID_INVALID { return 0u32 }
+    let snbt: str = "{\"minecraft:custom_model_data\":{colors:[${rgb}]}}"
+    let tinted: u32 = marrow.Ui.component_intern_snbt_client(mid, marrow.SNBT_ITEM_COMPONENTS, snbt)
+    if tinted != marrow.META_ID_INVALID && tinted != 0u32 { tinted } else { mid }
+}
+
+/// Client-side interner for a filled Meat Feeder creative-tab variant.
+pub fn build_meat_feeder_meta_client(fluid_mb: i32) -> u32 needs { marrow.Ui } {
+    let d: IfItemData = item_data_default()
+    d.fluid_mb = clamp_i32(fluid_mb, 0i32, MEAT_FEEDER_CAP)
+    let pm: u32 = ((d.fluid_mb.to_i64() * 1000i64) / MEAT_FEEDER_CAP.to_i64()).to_u32()
+    let empty: [u8; 0] = []
+    let .Some(raw) = write_item_data_to_mcp1(empty, d, false, true, pm, 0x9E_4A3Bu32) else { return 0u32 }
+    let mid: u32 = marrow.Ui.component_intern_client(raw.view_of())
+    if mid == marrow.META_ID_INVALID { 0u32 } else { mid }
+}
+
+/// Caches canonical `MCP1` bytes for `meta_id` inside `st.meta_cache` so world saves never depend on session-local IDs.
+pub fn cache_meta_id(mut st: LiveState, meta_id: u32) needs { marrow.WorldRead } {
+    if meta_id == 0u32 || meta_id == marrow.META_ID_INVALID { return }
+    let i: u64 = 0u64
+    while i < st.meta_cache.len() {
+        if st.meta_cache[i].meta_id == meta_id { return }
+        i += 1u64
+    }
+    if st.meta_cache.len() >= MAX_SAVE_META_BLOBS.to_u64() { return }
+    if read_host_mcp1(meta_id) is .Some(raw) {
+        if !raw.is_empty() && !component.is_empty_canonical_patch(raw.view_of()) {
+            st.meta_cache.push(MetaBlob { meta_id, raw: move raw })
+        }
+    }
+}
+
+priv fn meta_is_referenced(st: LiveState, mid: u32) -> bool {
+    if mid == 0u32 || mid == marrow.META_ID_INVALID { return false }
+    let mi: u64 = 0u64
+    while mi < st.machines.len() {
+        let m: view MachineNode = st.machines[mi]
+        if m.backpack_meta == mid { return true }
+        let s: u64 = 0u64
+        while s < MAX_SLOTS { if m.slots[s].meta_id == mid && !stack_is_empty(m.slots[s]) { return true }; s += 1u64 }
+        let a: u64 = 0u64
+        while a < MAX_ADDONS { if m.addons[a].meta_id == mid && !stack_is_empty(m.addons[a]) { return true }; a += 1u64 }
+        mi += 1u64
+    }
+    let bi: u64 = 0u64
+    while bi < st.backpacks.len() {
+        let s: u64 = 0u64
+        while s < BACKPACK_SLOTS {
+            let sk: IfStack = st.backpacks[bi].slots[s]
+            if sk.meta_id == mid && !stack_is_empty(sk) { return true }
+            s += 1u64
+        }
+        bi += 1u64
+    }
+    let ni: u64 = 0u64
+    while ni < st.nukes.len() { if st.nukes[ni].meta_id == mid { return true }; ni += 1u64 }
+    let di: u64 = 0u64
+    while di < st.pending_drops.len() { if st.pending_drops[di].stack.meta_id == mid { return true }; di += 1u64 }
+    let si: u64 = 0u64
+    while si < st.sessions.len() { if st.sessions[si].carried.meta_id == mid { return true }; si += 1u64 }
+    false
+}
+
+/// Refreshes and prunes `st.meta_cache` to cover every currently referenced non-zero `meta_id`.
+pub fn snapshot_live_meta_cache(mut st: LiveState) needs { marrow.WorldRead } {
+    // Prune unreferenced entries first.
+    let k: u64 = 0u64
+    while k < st.meta_cache.len() {
+        if !meta_is_referenced(st, st.meta_cache[k].meta_id) {
+            let last: u64 = st.meta_cache.len() - 1u64
+            if (try st.meta_cache.pop()) is .Ok { value: p } {
+                if k < last { st.meta_cache[k] = move p }
+            }
+        } else {
+            k += 1u64
+        }
+    }
+    let mi: u64 = 0u64
+    while mi < st.machines.len() {
+        let bm: u32 = st.machines[mi].backpack_meta
+        if bm != 0u32 { cache_meta_id(mut st, bm) }
+        let s: u64 = 0u64
+        while s < MAX_SLOTS {
+            let sk: IfStack = st.machines[mi].slots[s]
+            if !stack_is_empty(sk) && sk.meta_id != 0u32 { cache_meta_id(mut st, sk.meta_id) }
+            s += 1u64
+        }
+        let a: u64 = 0u64
+        while a < MAX_ADDONS {
+            let ak: IfStack = st.machines[mi].addons[a]
+            if !stack_is_empty(ak) && ak.meta_id != 0u32 { cache_meta_id(mut st, ak.meta_id) }
+            a += 1u64
+        }
+        mi += 1u64
+    }
+    let bi: u64 = 0u64
+    while bi < st.backpacks.len() {
+        let s: u64 = 0u64
+        while s < BACKPACK_SLOTS {
+            let sk: IfStack = st.backpacks[bi].slots[s]
+            if !stack_is_empty(sk) && sk.meta_id != 0u32 { cache_meta_id(mut st, sk.meta_id) }
+            s += 1u64
+        }
+        bi += 1u64
+    }
+    let ni: u64 = 0u64
+    while ni < st.nukes.len() {
+        let nm: u32 = st.nukes[ni].meta_id
+        if nm != 0u32 { cache_meta_id(mut st, nm) }
+        ni += 1u64
+    }
+    let di: u64 = 0u64
+    while di < st.pending_drops.len() {
+        let dm: u32 = st.pending_drops[di].stack.meta_id
+        if dm != 0u32 { cache_meta_id(mut st, dm) }
+        di += 1u64
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn remap_mid(pairs: [(u32, u32)], old_mid: u32) -> u32 {
+    if old_mid == 0u32 || old_mid == marrow.META_ID_INVALID { return 0u32 }
+    let i: u64 = 0u64
+    while i < pairs.len() {
+        if pairs[i].0 == old_mid { return pairs[i].1 }
+        i += 1u64
+    }
+    old_mid
+}
+
+/// Re-interns every saved canonical `MCP1` patch on world load and remaps all stored `meta_id`s.
+pub fn reintern_saved_meta(mut st: LiveState) needs { marrow.WorldWrite } {
+    if st.meta_cache.is_empty() { return }
+    let pairs: Vec<(u32, u32)> = Vec.with_capacity<(u32, u32)>(st.meta_cache.len())
+    let i: u64 = 0u64
+    while i < st.meta_cache.len() {
+        let old_id: u32 = st.meta_cache[i].meta_id
+        let new_id: u32 = marrow.WorldWrite.component_merge(component.META_ID_EMPTY, st.meta_cache[i].raw.view_of())
+        if new_id != marrow.META_ID_INVALID {
+            pairs.push((old_id, new_id))
+            st.meta_cache[i].meta_id = new_id
+        }
+        i += 1u64
+    }
+    if pairs.is_empty() { return }
+    let pv: [(u32, u32)] = pairs.view_of()
+    let mi: u64 = 0u64
+    while mi < st.machines.len() {
+        st.machines[mi].backpack_meta = remap_mid(pv, st.machines[mi].backpack_meta)
+        let s: u64 = 0u64
+        while s < MAX_SLOTS {
+            if !stack_is_empty(st.machines[mi].slots[s]) {
+                st.machines[mi].slots[s].meta_id = remap_mid(pv, st.machines[mi].slots[s].meta_id)
+            }
+            s += 1u64
+        }
+        let a: u64 = 0u64
+        while a < MAX_ADDONS {
+            if !stack_is_empty(st.machines[mi].addons[a]) {
+                st.machines[mi].addons[a].meta_id = remap_mid(pv, st.machines[mi].addons[a].meta_id)
+            }
+            a += 1u64
+        }
+        mi += 1u64
+    }
+    let bi: u64 = 0u64
+    while bi < st.backpacks.len() {
+        let s: u64 = 0u64
+        while s < BACKPACK_SLOTS {
+            if !stack_is_empty(st.backpacks[bi].slots[s]) {
+                st.backpacks[bi].slots[s].meta_id = remap_mid(pv, st.backpacks[bi].slots[s].meta_id)
+            }
+            s += 1u64
+        }
+        bi += 1u64
+    }
+    let ni: u64 = 0u64
+    while ni < st.nukes.len() {
+        st.nukes[ni].meta_id = remap_mid(pv, st.nukes[ni].meta_id)
+        ni += 1u64
+    }
+    let di: u64 = 0u64
+    while di < st.pending_drops.len() {
+        st.pending_drops[di].stack.meta_id = remap_mid(pv, st.pending_drops[di].stack.meta_id)
+        di += 1u64
+    }
 }
 
 /// Writes a Meat Feeder's `IfItemData` and fill bar.
@@ -669,6 +929,37 @@ pub fn encode_world_save(st: LiveState) -> Vec<u8> {
         b.push_byte(ex.stage)
         ei += 1u64
     }
+    // IFW1 v2: persisted pending_drops retry queue + canonical MCP1 patch table
+    let pd_len: u64 = if st.pending_drops.len() > MAX_SAVE_PENDING_DROPS.to_u64() { MAX_SAVE_PENDING_DROPS.to_u64() } else { st.pending_drops.len() }
+    b.push_u32_le(pd_len.to_u32())
+    let di: u64 = 0u64
+    while di < pd_len {
+        let pd: PendingDrop = st.pending_drops[di]
+        push_coord(mut b, pd.pos)
+        push_stack(mut b, pd.stack)
+        di += 1u64
+    }
+    let mc_cnt: u32 = 0u32
+    let ci: u64 = 0u64
+    while ci < st.meta_cache.len() {
+        if meta_is_referenced(st, st.meta_cache[ci].meta_id) && st.meta_cache[ci].raw.len() <= component.MAX_PATCH_BYTES && mc_cnt < MAX_SAVE_META_BLOBS {
+            mc_cnt += 1u32
+        }
+        ci += 1u64
+    }
+    b.push_u32_le(mc_cnt)
+    let wrote_mc: u32 = 0u32
+    ci = 0u64
+    while ci < st.meta_cache.len() && wrote_mc < mc_cnt {
+        let mb: view MetaBlob = st.meta_cache[ci]
+        if meta_is_referenced(st, mb.meta_id) && mb.raw.len() <= component.MAX_PATCH_BYTES {
+            b.push_u32_le(mb.meta_id)
+            b.push_u32_le(mb.raw.len().to_u32())
+            b.push_bytes(mb.raw.view_of())
+            wrote_mc += 1u32
+        }
+        ci += 1u64
+    }
     std.bytes.Bytes.into_vec(move b)
 }
 
@@ -676,7 +967,8 @@ pub fn encode_world_save(st: LiveState) -> Vec<u8> {
 pub fn decode_world_save(raw: [u8], mut st: LiveState) -> bool {
     if raw.len() < 26u64 { return false }
     if wire.get_u32_le(raw, 0u64) != SAVE_MAGIC { return false }
-    if wire.get_u16_le(raw, 4u64) != SAVE_VERSION { return false }
+    let ver: u16 = wire.get_u16_le(raw, 4u64)
+    if ver != SAVE_VERSION && ver != SAVE_VERSION_V1 { return false }
     let next_bp: u64 = wire.get_u64_le(raw, 6u64)
     let saved_tick: u64 = wire.get_u64_le(raw, 14u64)
     let mcnt: u32 = wire.get_u32_le(raw, 22u64)
@@ -765,6 +1057,7 @@ pub fn decode_world_save(raw: [u8], mut st: LiveState) -> bool {
         m.cursor = wire.get_u32_le(raw, pos)
         m.backpack_id = wire.get_u64_le(raw, pos + 4u64)
         m.backpack_meta = wire.get_u32_le(raw, pos + 12u64)
+        if m.backpack_meta == marrow.META_ID_INVALID { return false }
         pos += 16u64
         machines.push(move m)
         mi += 1u32
@@ -808,6 +1101,7 @@ pub fn decode_world_save(raw: [u8], mut st: LiveState) -> bool {
         let nt: i32 = clamp_i32(u32_i32(wire.get_u32_le(raw, pos + 5u64)), 0i32, 100_000i32)
         let sr: i32 = clamp_i32(u32_i32(wire.get_u32_le(raw, pos + 9u64)), 0i32, 64i32)
         let nmid: u32 = wire.get_u32_le(raw, pos + 13u64)
+        if nmid == marrow.META_ID_INVALID { return false }
         let ntier: u8 = if raw[pos + 17u64] > TIER_ARTIFACT { TIER_ARTIFACT } else { raw[pos + 17u64] }
         pos += 18u64
         nukes.push(NukeNode { entity_bits: 0u64, pos: nc, radius: rad, state: nst, ticks: nt, shell_r: sr, meta_id: nmid, tier: ntier })
@@ -830,6 +1124,39 @@ pub fn decode_world_save(raw: [u8], mut st: LiveState) -> bool {
         }
         ei += 1u32
     }
+    let pending_drops: Vec<PendingDrop> = Vec.new<PendingDrop>()
+    let meta_cache: Vec<MetaBlob> = Vec.new<MetaBlob>()
+    if ver >= SAVE_VERSION {
+        if raw.len() - pos < 4u64 { return false }
+        let pdcnt: u32 = wire.get_u32_le(raw, pos); pos += 4u64
+        if pdcnt > MAX_SAVE_PENDING_DROPS { return false }
+        let di: u32 = 0u32
+        while di < pdcnt {
+            let .Some(dc) = read_coord(raw, mut pos) else { return false }
+            let .Some(ds) = read_stack(raw, mut pos) else { return false }
+            if !stack_is_empty(ds) { pending_drops.push(PendingDrop { pos: dc, stack: ds }) }
+            di += 1u32
+        }
+        if raw.len() - pos < 4u64 { return false }
+        let mccnt: u32 = wire.get_u32_le(raw, pos); pos += 4u64
+        if mccnt > MAX_SAVE_META_BLOBS { return false }
+        let ci: u32 = 0u32
+        while ci < mccnt {
+            if raw.len() - pos < 8u64 { return false }
+            let mid: u32 = wire.get_u32_le(raw, pos)
+            let blen: u64 = wire.get_u32_le(raw, pos + 4u64).to_u64()
+            pos += 8u64
+            if mid == 0u32 || mid == marrow.META_ID_INVALID || blen == 0u64 || blen > component.MAX_PATCH_BYTES || raw.len() - pos < blen {
+                return false
+            }
+            let bv: Vec<u8> = Vec.with_capacity<u8>(blen)
+            let j: u64 = 0u64
+            while j < blen { bv.push(raw[pos + j]); j += 1u64 }
+            pos += blen
+            meta_cache.push(MetaBlob { meta_id: mid, raw: move bv })
+            ci += 1u32
+        }
+    }
     if pos != raw.len() { return false }
 
     st.next_backpack_id = next_bp
@@ -838,5 +1165,8 @@ pub fn decode_world_save(raw: [u8], mut st: LiveState) -> bool {
     st.backpacks = move backpacks
     st.nukes = move nukes
     st.extractions = move extractions
+    st.pending_drops = move pending_drops
+    st.meta_cache = move meta_cache
+    st.tint_rev += 1u64
     true
 }

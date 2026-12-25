@@ -14,24 +14,81 @@ pub fn item_max_stack(item_hash: u64, meta_id: u32) -> i32 needs { marrow.WorldR
     fallback_max_stack(item_hash)
 }
 
-/// Drops `stack` at world position `pos` (splitting into `max_stack` chunks, preserving `meta_id`).
-pub fn drop_stack_at(dim: i32, pos: marrow.Vec3d, stack: IfStack) needs { marrow.WorldRead, marrow.WorldWrite } {
-    if stack_is_empty(stack) { return }
+/// Attempts to drop `stack` at `pos` in `max_stack` chunks; returns the undropped remainder count (`0` on full success).
+pub fn try_drop_stack_at(dim: i32, pos: marrow.Vec3d, stack: IfStack) -> i32 needs { marrow.WorldRead, marrow.WorldWrite } {
+    if stack_is_empty(stack) || stack.meta_id == marrow.META_ID_INVALID { return 0i32 }
     let ms: i32 = item_max_stack(stack.item_hash, stack.meta_id)
     let rem: i32 = stack.count
     let zero: marrow.Vec3d = marrow.Vec3d { x: 0.0, y: 0.05, z: 0.0 }
     let guard: u32 = 0u32
     while rem > 0i32 && guard < 128u32 {
         let ch: i32 = if rem < ms { rem } else { ms }
-        let _: bool = marrow.WorldWrite.drop_item_ex(dim, pos, zero, make_stack_handle(stack.item_hash, ch.to_u32(), stack.meta_id), 10i32)
+        if !marrow.WorldWrite.drop_item_ex(dim, pos, zero, make_stack_handle(stack.item_hash, ch.to_u32(), stack.meta_id), 10i32) {
+            break
+        }
         rem -= ch
         guard += 1u32
     }
+    rem
 }
 
-/// Inserts `stack` into `player_id`'s inventory (`0..35`), dropping any overflow at their feet.
-pub fn give_or_drop(player_id: u32, stack: IfStack) needs { marrow.WorldRead, marrow.WorldWrite } {
-    if stack_is_empty(stack) { return }
+/// Drops `stack` at `coord` and persists any undropped remainder in `st.pending_drops` (never voids items).
+pub fn drop_stack_or_queue(mut st: LiveState, coord: BlockCoord, stack: IfStack) needs { marrow.WorldRead, marrow.WorldWrite } {
+    if stack_is_empty(stack) || stack.meta_id == marrow.META_ID_INVALID { return }
+    let dp: marrow.Vec3d = marrow.Vec3d { x: coord.x.to_f64() + 0.5, y: coord.y.to_f64() + 0.5, z: coord.z.to_f64() + 0.5 }
+    let rem: i32 = try_drop_stack_at(coord.dim, dp, stack)
+    if rem > 0i32 {
+        cache_meta_id(mut st, stack.meta_id)
+        let left: IfStack = stack_new(stack.item_hash, rem, stack.meta_id)
+        // Merge into an existing matching pending drop when possible to keep the queue compact.
+        let i: u64 = 0u64
+        while i < st.pending_drops.len() {
+            if st.pending_drops[i].pos == coord && stack_same(st.pending_drops[i].stack, left) {
+                let sum: i64 = st.pending_drops[i].stack.count.to_i64() + rem.to_i64()
+                if sum <= 0x3FFF_FFFFi64 {
+                    st.pending_drops[i].stack.count = sum.to_i32()
+                    st.dirty = true
+                    return
+                }
+            }
+            i += 1u64
+        }
+        if st.pending_drops.len() < 4_096u64 {
+            st.pending_drops.push(PendingDrop { pos: coord, stack: left })
+            st.dirty = true
+        }
+    }
+}
+
+/// Retries up to 32 queued `pending_drops` entries on the server tick.
+pub fn flush_pending_drops(mut st: LiveState) needs { marrow.WorldRead, marrow.WorldWrite } {
+    if st.pending_drops.is_empty() { return }
+    let i: u64 = 0u64
+    let tries: u32 = 0u32
+    while i < st.pending_drops.len() && tries < 32u32 {
+        tries += 1u32
+        let pd: PendingDrop = st.pending_drops[i]
+        let dp: marrow.Vec3d = marrow.Vec3d { x: pd.pos.x.to_f64() + 0.5, y: pd.pos.y.to_f64() + 0.5, z: pd.pos.z.to_f64() + 0.5 }
+        let rem: i32 = try_drop_stack_at(pd.pos.dim, dp, pd.stack)
+        if rem <= 0i32 {
+            let last: u64 = st.pending_drops.len() - 1u64
+            if (try st.pending_drops.pop()) is .Ok { value: p } {
+                if i < last { st.pending_drops[i] = p }
+            }
+            st.dirty = true
+        } else {
+            if rem < pd.stack.count {
+                st.pending_drops[i].stack.count = rem
+                st.dirty = true
+            }
+            i += 1u64
+        }
+    }
+}
+
+/// Inserts as much of `stack` as fits into `player_id`'s inventory (`0..35`), returning the accepted count.
+pub fn give_to_player_only(player_id: u32, stack: IfStack) -> i32 needs { marrow.WorldRead, marrow.WorldWrite } {
+    if stack_is_empty(stack) || stack.meta_id == marrow.META_ID_INVALID || player_id == 0u32 { return 0i32 }
     let ms: i32 = item_max_stack(stack.item_hash, stack.meta_id)
     let rem: i32 = stack.count
     let s: u16 = 0u16
@@ -56,10 +113,24 @@ pub fn give_or_drop(player_id: u32, stack: IfStack) needs { marrow.WorldRead, ma
         }
         s += 1u16
     }
+    stack.count - rem
+}
+
+/// Inserts `stack` into `player_id`'s inventory (`0..35`), dropping or queueing any overflow at their feet.
+pub fn give_or_queue(mut st: LiveState, player_id: u32, stack: IfStack) needs { marrow.WorldRead, marrow.WorldWrite } {
+    if stack_is_empty(stack) || stack.meta_id == marrow.META_ID_INVALID { return }
+    let got: i32 = give_to_player_only(player_id, stack)
+    let rem: i32 = stack.count - got
     if rem > 0i32 {
         let dim: i32 = marrow.WorldRead.player_dim(player_id)
         let pp: marrow.Vec3d = marrow.WorldRead.player_pos(player_id)
-        drop_stack_at(dim, pp, stack_new(stack.item_hash, rem, stack.meta_id))
+        let cc: BlockCoord = BlockCoord {
+            dim,
+            x: if std.f64.is_finite(pp.x) { pp.x.to_i32() } else { 0i32 },
+            y: if std.f64.is_finite(pp.y) { pp.y.to_i32() } else { 64i32 },
+            z: if std.f64.is_finite(pp.z) { pp.z.to_i32() } else { 0i32 },
+        }
+        drop_stack_or_queue(mut st, cc, stack_new(stack.item_hash, rem, stack.meta_id))
     }
 }
 
@@ -182,7 +253,7 @@ pub fn tank_is_output(kind: u8, tank_idx: u8) -> bool {
 }
 
 /// Returns `true` when input slot `slot` of `m` accepts `item_hash`.
-pub fn slot_accepts_item(m: MachineNode, slot: u64, item_hash: u64) -> bool needs { marrow.Data } {
+pub fn slot_accepts_item(m: MachineNode, slot: u64, item_hash: u64) -> bool needs { marrow.WorldRead, marrow.Data } {
     if item_hash == 0u64 { return false }
     let sp: MachineSpec = machine_spec(m.kind)
     if slot >= sp.in_slots.to_u64() { return false }
@@ -217,7 +288,9 @@ pub fn slot_accepts_item(m: MachineNode, slot: u64, item_hash: u64) -> bool need
     if k == MK_ORE_LASER_BASE || k == MK_FLUID_LASER_BASE { return lens_color_index(item_hash) < 16u8 }
     if k == MK_WASHING_FACTORY { return ore_meat_tag_for_input(item_hash) != 0u64 }
     if k == MK_FLUID_SIEVING { return item_hash == id_h("minecraft:sand") || item_hash == id_h("minecraft:red_sand") }
-    if k == MK_PITIFUL_GEN || k == MK_MYC_FURNACE { return vanilla_fuel_ticks(item_hash) > 0i32 }
+    if k == MK_PITIFUL_GEN || k == MK_MYC_FURNACE {
+        return marrow.WorldRead.item_fuel_info(m.pos.dim, item_hash, 0u32).is_some()
+    }
     if k == MK_BIOREACTOR {
         if !is_bioreactor_input(item_hash) { return false }
         // Upstream BioReactor enforces at most one slot per distinct item type.
@@ -426,14 +499,14 @@ pub fn world_fluid_extract(mut st: LiveState, pos: BlockCoord, face: u8, want_fl
 
 /// Inserts `stack` into IF machine `idx` (or placed Infinity Backpack) from `face`; returns accepted count.
 pub fn if_item_insert(mut st: LiveState, idx: u64, face: u8, slot_hint: u32, stack: IfStack, simulate: bool) -> i32 needs { marrow.WorldRead, marrow.Data } {
-    if stack_is_empty(stack) || idx >= st.machines.len() { return 0i32 }
+    if stack_is_empty(stack) || stack.meta_id == marrow.META_ID_INVALID || idx >= st.machines.len() { return 0i32 }
     if !face_allows(st.machines[idx].side_io.item_in, face) { return 0i32 }
     let k: u8 = st.machines[idx].kind
     if k == MK_INFINITY_BACKPACK {
         let bpid: u64 = st.machines[idx].backpack_id
         let .Some(bi) = find_backpack(st.backpacks.view_of(), bpid) else { return 0i32 }
         let acc: i32 = backpack_insert(mut st.backpacks[bi], stack, simulate)
-        if !simulate && acc > 0i32 { st.dirty = true }
+        if !simulate && acc > 0i32 { cache_meta_id(mut st, stack.meta_id); st.dirty = true }
         return acc
     }
     let sp: MachineSpec = machine_spec(k)
@@ -449,12 +522,20 @@ pub fn if_item_insert(mut st: LiveState, idx: u64, face: u8, slot_hint: u32, sta
         let cur: IfStack = st.machines[idx].slots[sh]
         if stack_is_empty(cur) {
             let mv: i32 = if rem < ms { rem } else { ms }
-            if !simulate { st.machines[idx].slots[sh] = stack_new(stack.item_hash, mv, stack.meta_id); st.dirty = true }
+            if !simulate {
+                st.machines[idx].slots[sh] = stack_new(stack.item_hash, mv, stack.meta_id)
+                cache_meta_id(mut st, stack.meta_id)
+                st.dirty = true
+            }
             return mv
         }
         if stack_same(cur, stack) && cur.count < ms {
             let mv: i32 = if rem < ms - cur.count { rem } else { ms - cur.count }
-            if !simulate { st.machines[idx].slots[sh] = stack_new(stack.item_hash, cur.count + mv, stack.meta_id); st.dirty = true }
+            if !simulate {
+                st.machines[idx].slots[sh] = stack_new(stack.item_hash, cur.count + mv, stack.meta_id)
+                cache_meta_id(mut st, stack.meta_id)
+                st.dirty = true
+            }
             return mv
         }
         return 0i32
@@ -475,11 +556,13 @@ pub fn if_item_insert(mut st: LiveState, idx: u64, face: u8, slot_hint: u32, sta
             let mv: i32 = if rem < ms { rem } else { ms }
             if !simulate { st.machines[idx].slots[j] = stack_new(stack.item_hash, mv, stack.meta_id) }
             rem -= mv
+            // BioReactor allows at most 1 slot per distinct item type (keep simulate == execute!).
+            if k == MK_BIOREACTOR { break }
         }
         j += 1u64
     }
     let acc: i32 = stack.count - rem
-    if !simulate && acc > 0i32 { st.dirty = true }
+    if !simulate && acc > 0i32 { cache_meta_id(mut st, stack.meta_id); st.dirty = true }
     acc
 }
 
@@ -795,7 +878,12 @@ pub fn bucket_interact_machine(mut m: MachineNode, held: IfStack, tank_idx: u8, 
 pub fn handle_port_io(mut st: LiveState, req: marrow.PortIoRequest) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
     let pos: BlockCoord = BlockCoord { dim: req.dim, x: req.x, y: req.y, z: req.z }
     let .Some(idx) = find_machine(st.machines.view_of(), pos) else {
-        let _: bool = marrow.port_io_reply_amount(0i64)
+        if req.op == marrow.PORT_IO_OP_QUERY {
+            let empty: [marrow.PortSlotView; 0] = []
+            let _: bool = marrow.port_io_reply_slots(0u32, empty)
+        } else {
+            let _: bool = marrow.port_io_reply_amount(0i64)
+        }
         return
     }
     let face: u8 = if req.query_face < 6u8 { req.query_face } else { FACE_NONE }
@@ -861,7 +949,9 @@ pub fn handle_port_io(mut st: LiveState, req: marrow.PortIoRequest) needs { marr
                         i += 1u64
                     }
                     let s0: u64 = if req.slot_start.to_u64() > 32u64 { 32u64 } else { req.slot_start.to_u64() }
-                    let _: bool = marrow.port_io_reply_slots(32u32, vs[s0..32u64])
+                    let want: u64 = if req.amount > 0i64 && req.amount < 32i64 { req.amount.to_u64() } else { 32u64 }
+                    let s1: u64 = if s0 + want > 32u64 { 32u64 } else { s0 + want }
+                    let _: bool = marrow.port_io_reply_slots(32u32, vs[s0..s1])
                     return
                 }
                 let empty: [marrow.PortSlotView; 0] = []
@@ -878,7 +968,13 @@ pub fn handle_port_io(mut st: LiveState, req: marrow.PortIoRequest) needs { marr
                 i += 1u64
             }
             let s0: u64 = if req.slot_start.to_u64() > tot { tot } else { req.slot_start.to_u64() }
-            let _: bool = marrow.port_io_reply_slots(tot.to_u32(), vs[s0..tot])
+            let want: u64 = if req.amount > 0i64 && req.amount.to_u64() < tot { req.amount.to_u64() } else { tot }
+            let s1: u64 = if s0 + want > tot { tot } else { s0 + want }
+            let _: bool = marrow.port_io_reply_slots(tot.to_u32(), vs[s0..s1])
+            return
+        }
+        if req.meta_id == marrow.META_ID_INVALID || req.amount <= 0i64 {
+            let _: bool = marrow.port_io_reply_amount(0i64)
             return
         }
         let lim: i32 = clamp_i64(req.amount, 0i64, 0x3FFF_FFFFi64).to_i32()

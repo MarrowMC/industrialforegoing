@@ -46,7 +46,7 @@ pub fn register_if_shapes(mut b: content.ContentPackBuilder) {
         f += 1u16
     }
 
-    // Transporter: compact non-colliding central/frame raycast box (per-position 6-face shape gated on GAP-RFTB-01).
+    // Transporter: default non-colliding fallback box when 0 faces are attached; live plates use MBLX_DYNAMIC_SHAPE.
     let tr_outline: [content.QuarterBox; 1] = [qb(2i16, 2i16, 2i16, 14i16, 14i16, 14i16)]
     let empty: [content.QuarterBox; 0] = []
     let _: bool = b.set_block_shape_msh2_channel(IF_NS, "transporter", content.MSH2_STATE_DEFAULT, content.MSH2_CH_OUTLINE, tr_outline)
@@ -66,4 +66,85 @@ pub fn register_if_shapes(mut b: content.ContentPackBuilder) {
         set_all(mut b, "infinity_backpack_block", bf.to_u16(), rot)
         bf += 1u8
     }
+}
+
+/// Returns the mounted 2px-thick plate `QuarterBox` for a transporter attachment on `face` (`0..=5`).
+@budget(max_heap_allocs: 0)
+priv fn transporter_plate_box(face: u8) -> content.QuarterBox {
+    if face == DIR_DOWN { return qb(4i16, 0i16, 4i16, 12i16, 2i16, 12i16) }
+    if face == DIR_UP { return qb(4i16, 14i16, 4i16, 12i16, 16i16, 12i16) }
+    if face == DIR_NORTH { return qb(4i16, 4i16, 0i16, 12i16, 12i16, 2i16) }
+    if face == DIR_SOUTH { return qb(4i16, 4i16, 14i16, 12i16, 12i16, 16i16) }
+    if face == DIR_WEST { return qb(0i16, 4i16, 4i16, 2i16, 12i16, 12i16) }
+    qb(14i16, 4i16, 4i16, 16i16, 12i16, 12i16)
+}
+
+/// Returns the mounted upgrade `QuarterBox` for a conveyor upgrade on `face` (`0..=5`).
+@budget(max_heap_allocs: 0)
+priv fn conveyor_upgrade_box(face: u8) -> content.QuarterBox {
+    if face == DIR_DOWN { return qb(2i16, 0i16, 2i16, 14i16, 2i16, 14i16) }
+    if face == DIR_UP { return qb(2i16, 1i16, 2i16, 14i16, 3i16, 14i16) }
+    if face == DIR_NORTH { return qb(2i16, 1i16, 0i16, 14i16, 8i16, 2i16) }
+    if face == DIR_SOUTH { return qb(2i16, 1i16, 14i16, 14i16, 8i16, 16i16) }
+    if face == DIR_WEST { return qb(0i16, 1i16, 2i16, 2i16, 8i16, 14i16) }
+    qb(14i16, 1i16, 2i16, 16i16, 8i16, 14i16)
+}
+
+/// Pushes per-position dynamic multi-AABB shapes (and pick-block item) for a `transporter` or `conveyor`.
+pub fn sync_dynamic_shape(m: MachineNode) needs { marrow.WorldWrite } {
+    let p: BlockCoord = m.pos
+    if m.kind == MK_TRANSPORTER {
+        let boxes: [content.QuarterBox; 6] = [qb(0i16, 0i16, 0i16, 1i16, 1i16, 1i16); 6]
+        let cnt: u64 = 0u64
+        let pick_h: u64 = 0u64
+        let f: u8 = 0u8
+        while f < 6u8 {
+            let fk: u8 = m.faces[f.to_u64()].kind
+            if fk != TR_NONE {
+                boxes[cnt] = transporter_plate_box(f)
+                if pick_h == 0u64 { pick_h = transporter_type_item(fk) }
+                cnt += 1u64
+            }
+            f += 1u8
+        }
+        let ch: u8 = marrow.BLOCK_SHAPE_CH_OUTLINE | marrow.BLOCK_SHAPE_CH_RAYCAST
+        if cnt > 0u64 {
+            let _ = marrow.WorldWrite.set_block_shape(p.dim, p.x, p.y, p.z, ch, boxes[0u64..cnt], pick_h)
+        } else {
+            let empty: [content.QuarterBox; 0] = []
+            let _ = marrow.WorldWrite.set_block_shape(p.dim, p.x, p.y, p.z, ch, empty, 0u64)
+        }
+        return
+    }
+    if m.kind == MK_CONVEYOR {
+        let is_flat: bool = m.mode_a == CONV_FLAT || m.mode_a == CONV_FLAT_FAST
+        let base_box: content.QuarterBox = if is_flat {
+            qb(0i16, 0i16, 0i16, 16i16, 1i16, 16i16)
+        } else {
+            content.QuarterBox { min_x: 0i16, min_y: 0i16, min_z: 0i16, max_x: 64i16, max_y: 26i16, max_z: 64i16 }
+        }
+        let boxes: [content.QuarterBox; 7] = [base_box; 7]
+        let cnt: u64 = 1u64
+        let f: u8 = 0u8
+        while f < 6u8 {
+            if m.faces[f.to_u64()].kind != CU_NONE {
+                boxes[cnt] = conveyor_upgrade_box(f)
+                cnt += 1u64
+            }
+            f += 1u8
+        }
+        let ch: u8 = marrow.BLOCK_SHAPE_CH_OUTLINE | marrow.BLOCK_SHAPE_CH_RAYCAST
+        if cnt > 1u64 {
+            let _ = marrow.WorldWrite.set_block_shape(p.dim, p.x, p.y, p.z, ch, boxes[0u64..cnt], if_hash("conveyor"))
+        } else {
+            let empty: [content.QuarterBox; 0] = []
+            let _ = marrow.WorldWrite.set_block_shape(p.dim, p.x, p.y, p.z, ch, empty, 0u64)
+        }
+    }
+}
+
+/// Clears any per-position dynamic shape override at `pos`.
+pub fn clear_dynamic_shape(pos: BlockCoord) needs { marrow.WorldWrite } {
+    let empty: [content.QuarterBox; 0] = []
+    let _ = marrow.WorldWrite.set_block_shape(pos.dim, pos.x, pos.y, pos.z, marrow.BLOCK_SHAPE_CH_ALL, empty, 0u64)
 }

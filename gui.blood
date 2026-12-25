@@ -308,16 +308,16 @@ priv fn draw_side_io_drawer(
     my: f32,
     mut tip: str,
 ) needs { marrow.Ui, marrow.Net } {
-    let dx: f32 = lx - 82.0f32
+    let dx: f32 = lx - 90.0f32
     let dy: f32 = ty
-    let dr: marrow.Rect = marrow.rect(dx, dy, 80.0f32, 118.0f32)
+    let dr: marrow.Rect = marrow.rect(dx, dy, 88.0f32, 118.0f32)
     marrow.Ui.r#region("if_io_excl", dr, true)
     kit_vanilla.container_panel_sdk(th, "if_io_panel", "Sides", dr)
     let gnames: [str; 4] = ["Ii", "Io", "Fi", "Fo"]
     let gtips: [str; 4] = ["Item Input", "Item Output", "Fluid Input", "Fluid Output"]
     let g: u8 = 0u8
     while g < 4u8 {
-        let gr: marrow.Rect = marrow.rect(dx + 6.0f32 + g.to_f32() * 17.0f32, dy + 18.0f32, 16.0f32, 14.0f32)
+        let gr: marrow.Rect = marrow.rect(dx + 6.0f32 + g.to_f32() * 19.0f32, dy + 18.0f32, 18.0f32, 14.0f32)
         if kit_vanilla.mc_tab_sdk(th, "if_iog_${g}", gnames[g.to_u64()], ui.io_group == g, gr) {
             ui.io_group = g
         }
@@ -343,14 +343,14 @@ priv fn draw_side_io_drawer(
     while i < 6u64 {
         let (fc, cx, cy) = faces[i]
         let mv: u8 = arr[fc.to_u64()]
-        let br: marrow.Rect = marrow.rect(dx + 10.0f32 + cx * 20.0f32, dy + 40.0f32 + cy * 20.0f32, 18.0f32, 18.0f32)
+        let br: marrow.Rect = marrow.rect(dx + 14.0f32 + cx * 20.0f32, dy + 40.0f32 + cy * 20.0f32, 18.0f32, 18.0f32)
         if kit_vanilla.mc_button_sdk(th, "if_iof_${fc}", "${dir_short(fc)}${io_short(mv)}", true, br) {
             send_btn(chan, SCR_MACHINE, BTN_SIDE_IO, (ui.io_group.to_i32() << 8i32) | fc.to_i32())
         }
         if in_rect(mx, my, br) { tip = "${dir_name(fc)}: ${io_tip(mv)}" }
         i += 1u64
     }
-    kit_vanilla.mc_label_sdk(th, "if_io_leg", "- E < >", dx + 18.0f32, dy + 103.0f32)
+    kit_vanilla.mc_label_sdk(th, "if_io_leg", "- E < >", dx + 22.0f32, dy + 103.0f32)
 }
 
 priv fn render_machine_screen(mut st: LiveState, idx: u64, pid: u32, vw: f32, vh: f32, mx: f32, my: f32) needs { marrow.Ui, marrow.WorldRead, marrow.Net } {
@@ -414,7 +414,7 @@ priv fn render_machine_screen(mut st: LiveState, idx: u64, pid: u32, vw: f32, vh
         kit_vanilla.mc_label_sdk(th, "if_fe_fn", fluid_display_name(m.tank_a.fluid_hash), lx + 76.0f32, ty + 30.0f32)
         kit_vanilla.mc_label_sdk(th, "if_fe_fa", "${m.tank_a.amount}/${m.tank_a.cap} mB", lx + 76.0f32, ty + 44.0f32)
         if k == MK_MECHANICAL_DIRT {
-            kit_vanilla.mc_label_sdk(th, "if_md_n", "Spawn: GAP-IF-07", lx + 76.0f32, ty + 60.0f32)
+            kit_vanilla.mc_label_sdk(th, "if_md_n", "20 mB / mob (dark)", lx + 76.0f32, ty + 60.0f32)
         }
     } else if k == MK_SEWER || k == MK_MOB_SLAUGHTER {
         kit_vanilla.mc_progress_bar_sdk(th, "if_sw_pb", pf, 0xE8B8_38FFu32, true, marrow.rect(lx + 28.0f32, ty + 20.0f32, 8.0f32, 58.0f32))
@@ -595,7 +595,9 @@ priv fn render_machine_screen(mut st: LiveState, idx: u64, pid: u32, vw: f32, vh
     } else if k == MK_STASIS_CHAMBER {
         kit_vanilla.mc_progress_bar_sdk(th, "if_sc2_pb", pf, 0x88FF_FFFFu32, true, marrow.rect(lx + 28.0f32, ty + 20.0f32, 8.0f32, 58.0f32))
         kit_vanilla.mc_label_sdk(th, "if_sc2_l", "3x3x3 Stasis & Heal", lx + 48.0f32, ty + 36.0f32)
-        kit_vanilla.mc_label_sdk(th, "if_sc2_n", "NoAI: GAP-IF-02", lx + 48.0f32, ty + 52.0f32)
+        kit_vanilla.mc_label_sdk(th, "if_sc2_n", "Freezes AI & Gravity", lx + 48.0f32, ty + 52.0f32)
+        let bbl: str = if st.cfg.disable_boss_bars { "Boss Bars: Hidden" } else { "Boss Bars: Shown" }
+        kit_vanilla.mc_label_sdk(th, "if_sc2_b", bbl, lx + 48.0f32, ty + 66.0f32)
     } else if k == MK_ENCHANT_SORTER {
         draw_slot(th, chan, SCR_MACHINE, 0u8, 0u16, "if_es_i", m.slots[0u64], 0u8, lx + 36.0f32, ty + 40.0f32, mut hov, mx, my)
         kit_vanilla.mc_progress_arrow_sdk("if_es_ar", pf, lx + 62.0f32, ty + 40.0f32)
@@ -787,7 +789,7 @@ priv fn render_infinity_tool_screen(st: LiveState, pid: u32, vw: f32, vh: f32, m
         if kit_vanilla.mc_button_sdk(th, "if_it_bm", "-", true, marrow.rect(lx + 132.0f32, ty + 56.0f32, 18.0f32, 16.0f32)) { send_btn(chan, SCR_INFINITY_TOOL, BTN_INF_SUB_A, -1i32) }
         if kit_vanilla.mc_button_sdk(th, "if_it_bp", "+", true, marrow.rect(lx + 154.0f32, ty + 56.0f32, 18.0f32, 16.0f32)) { send_btn(chan, SCR_INFINITY_TOOL, BTN_INF_SUB_A, 1i32) }
     } else if held.item_hash == if_hash("infinity_launcher") {
-        let pn: str = if d.sub_a == 1u8 { "Capture" } else if d.sub_a == 2u8 { "Explosive" } else { "Release" }
+        let pn: str = if d.sub_a == 1u8 { "Capture" } else if d.sub_a == 2u8 { "Damage" } else { "Release" }
         if kit_vanilla.mc_button_sdk(th, "if_it_pl", "Mode: ${pn}", true, marrow.rect(lx + 52.0f32, ty + 56.0f32, 120.0f32, 16.0f32)) { send_btn(chan, SCR_INFINITY_TOOL, BTN_INF_SUB_A, 1i32) }
     } else if held.item_hash == if_hash("infinity_trident") {
         if kit_vanilla.mc_button_sdk(th, "if_it_ly", "Loy:${d.sub_a}", true, marrow.rect(lx + 52.0f32, ty + 56.0f32, 38.0f32, 16.0f32)) { send_btn(chan, SCR_INFINITY_TOOL, BTN_INF_SUB_A, 1i32) }

@@ -586,12 +586,12 @@
       "body": {
         "type": "teleport",
         "pos": [
-          0.5,
+          0.55,
           64,
-          2.2
+          1.8
         ],
-        "yaw": 180,
-        "pitch": 32,
+        "yaw": 162,
+        "pitch": 39,
         "dim": 0
       },
       "phase": "play"
