@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-28 v0.0.3
+
+### Highlights
+
+- Fluids are counted correctly when they move between this mod and other mods. Before, amounts could be off by a factor of 81. ([#7](https://github.com/MarrowMC/industrialforegoing/pull/7))
+
+**Full Changelog**: https://github.com/MarrowMC/industrialforegoing/compare/v0.0.2...v0.0.3
+
 ## 2026-12-26 v0.0.2
 
 ### Highlights
