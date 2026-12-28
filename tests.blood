@@ -802,3 +802,108 @@ test "pillar_p4_essence_math_snbt_cap_and_industry_ops" {
         assert marrow.WorldWrite.player_spin_attack(1u32, 20i32, 12.0f32)
     }
 }
+
+priv fn if_t_pio_req(op: u8, pos: BlockCoord, domain: u64, rh: u64, amt: i64, sim: bool) -> marrow.PortIoRequest {
+    let r: marrow.PortIoRequest = marrow.port_io_request_empty()
+    r.op = op
+    r.face = FACE_NONE
+    r.query_face = FACE_NONE
+    r.simulate = sim
+    r.dim = pos.dim; r.x = pos.x; r.y = pos.y; r.z = pos.z
+    r.domain = domain
+    r.resource_hash = rh
+    r.slot_start = if op == marrow.PORT_IO_OP_QUERY { 0u32 } else { marrow.PORT_IO_SLOT_ANY }
+    r.amount = amt
+    r
+}
+
+test "issue_6_portbus_fluid_81_units_per_mb" {
+    let u: i64 = resource.FLUID_UNITS_PER_MB
+    assert u == 81i64
+    assert pb_mb_to_units(0i64) == 0i64
+    assert pb_mb_to_units(-5i64) == 0i64
+    assert pb_mb_to_units(1000i64) == 81_000i64
+    assert pb_mb_to_units(std.i64.MAX) == std.i64.MAX
+    assert id_h("marrow:energy") == marrow.channel_hash("marrow:energy")
+
+    let sim = marrow.sim_new()
+    defer std.sync.Shared.release_mutex<marrow.SimState>(move sim)
+    let latex: u64 = if_hash("latex")
+    let p_src: BlockCoord = BlockCoord { dim: 0i32, x: 0i32, y: 64i32, z: 0i32 }
+    let p_dst: BlockCoord = BlockCoord { dim: 0i32, x: 1i32, y: 64i32, z: 0i32 }
+    let p_ext: BlockCoord = BlockCoord { dim: 0i32, x: 5i32, y: 64i32, z: 0i32 }
+
+    let st: LiveState = live_state_new()
+    let src: MachineNode = machine_node_new(p_src, MK_FLUID_EXTRACTOR, DIR_NORTH, st.cfg)
+    let _ = tank_fill(mut src.tank_a, latex, 1000i32, false)
+    let src_cap_mb: i64 = src.tank_a.cap.to_i64()
+    let dst: MachineNode = machine_node_new(p_dst, MK_LATEX_PROCESSING, DIR_NORTH, st.cfg)
+    let dst_cap_mb: i64 = dst.tank_a.cap.to_i64()
+    provide { marrow.SimHost(sim) } {
+        portbus_register_machine(mut src)
+        let pv: marrow.PortView = marrow.WorldRead.port_query_neighbor(0i32, 0i32, 63i32, 0i32, 1u8, marrow.PORT_DOMAIN_FLUID)
+        assert pv.capacity == src_cap_mb * u
+    }
+    st.machines.push(move src)
+    st.machines.push(move dst)
+
+    // 1. QUERY reports amount and capacity in 81 units/mB.
+    let q_req: marrow.PortIoRequest = if_t_pio_req(marrow.PORT_IO_OP_QUERY, p_src, marrow.PORT_DOMAIN_FLUID, 0u64, 8i64, false)
+    marrow.sim_set_port_io_request(sim, .Some(q_req))
+    provide { marrow.SimHost(sim) } { handle_port_io(mut st, q_req) }
+    let .Some(q_rep) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+    assert q_rep.amount_or_total == 1i64 && q_rep.slots.len() == 1u64
+    assert q_rep.slots[0u64].amount == 81_000i64
+    assert q_rep.slots[0u64].capacity == src_cap_mb * u
+
+    // 2. INSERT: < 81 droplets moves 0; 200 droplets moves 2 mB (162), conserving 38; simulate does not mutate.
+    let r80: marrow.PortIoRequest = if_t_pio_req(marrow.PORT_IO_OP_INSERT, p_dst, marrow.PORT_DOMAIN_FLUID, latex, 80i64, false)
+    marrow.sim_set_port_io_request(sim, .Some(r80))
+    provide { marrow.SimHost(sim) } { handle_port_io(mut st, r80) }
+    let .Some(rep80) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+    assert rep80.amount_or_total == 0i64 && st.machines[1u64].tank_a.amount == 0i32
+
+    let r200s: marrow.PortIoRequest = if_t_pio_req(marrow.PORT_IO_OP_INSERT, p_dst, marrow.PORT_DOMAIN_FLUID, latex, 200i64, true)
+    marrow.sim_set_port_io_request(sim, .Some(r200s))
+    provide { marrow.SimHost(sim) } { handle_port_io(mut st, r200s) }
+    let .Some(rep200s) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+    assert rep200s.amount_or_total == 162i64 && st.machines[1u64].tank_a.amount == 0i32
+
+    let r200: marrow.PortIoRequest = if_t_pio_req(marrow.PORT_IO_OP_INSERT, p_dst, marrow.PORT_DOMAIN_FLUID, latex, 200i64, false)
+    marrow.sim_set_port_io_request(sim, .Some(r200))
+    provide { marrow.SimHost(sim) } { handle_port_io(mut st, r200) }
+    let .Some(rep200) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+    assert rep200.amount_or_total == 162i64 && st.machines[1u64].tank_a.amount == 2i32
+
+    // Overflow-safe huge INSERT (std.i64.MAX) fills remaining tank capacity without wrapping.
+    let rmax: marrow.PortIoRequest = if_t_pio_req(marrow.PORT_IO_OP_INSERT, p_dst, marrow.PORT_DOMAIN_FLUID, latex, std.i64.MAX, true)
+    marrow.sim_set_port_io_request(sim, .Some(rmax))
+    provide { marrow.SimHost(sim) } { handle_port_io(mut st, rmax) }
+    let .Some(repmax) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+    assert repmax.amount_or_total == (dst_cap_mb - 2i64) * u
+
+    // 3. EXTRACT: 200 droplets extracts 2 mB (162), leaving 998 mB internally.
+    let e200: marrow.PortIoRequest = if_t_pio_req(marrow.PORT_IO_OP_EXTRACT, p_src, marrow.PORT_DOMAIN_FLUID, latex, 200i64, false)
+    marrow.sim_set_port_io_request(sim, .Some(e200))
+    provide { marrow.SimHost(sim) } { handle_port_io(mut st, e200) }
+    let .Some(repe200) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+    assert repe200.amount_or_total == 162i64 && st.machines[0u64].tank_a.amount == 998i32
+
+    // 4. Outbound world_fluid_insert / world_fluid_extract conserve fractional < 81 droplets.
+    provide { marrow.SimHost(sim) } {
+        // External tank with 200 droplets capacity (2 mB + 38 droplets).
+        assert marrow.WorldWrite.port_register(0i32, 5i32, 64i32, 0i32, FACE_NONE, marrow.PORT_DOMAIN_FLUID, marrow.PORT_ACCESS_BOTH, 200i64)
+        assert world_fluid_insert(mut st, p_ext, 0u8, latex, 0u64, 10i32, false) == 2i32
+        let page: [marrow.PortSlotView; 1] = [marrow.port_slot_view_empty()]
+        assert marrow.WorldRead.port_slots_query(0i32, 5i32, 64i32, 0i32, FACE_NONE, marrow.PORT_DOMAIN_FLUID, 0u32, mut page) == 1u32
+        assert page[0u64].amount == 162i64
+        // Add 25 extra droplets (187 total = 2 mB + 25); extract must pull 2 mB and leave 25 intact.
+        assert marrow.WorldWrite.port_insert(0i32, 5i32, 64i32, 0i32, FACE_NONE, marrow.PORT_DOMAIN_FLUID, latex, 0u32, 25i64, false) == 25i64
+        let (fh, _, got_mb) = world_fluid_extract(mut st, p_ext, 0u8, 0u64, 10i32, false)
+        assert fh == latex && got_mb == 2i32
+        let _ = marrow.WorldRead.port_slots_query(0i32, 5i32, 64i32, 0i32, FACE_NONE, marrow.PORT_DOMAIN_FLUID, 0u32, mut page)
+        assert page[0u64].amount == 25i64
+        let (_, _, got_zero) = world_fluid_extract(mut st, p_ext, 0u8, latex, 10i32, false)
+        assert got_zero == 0i32
+    }
+}
