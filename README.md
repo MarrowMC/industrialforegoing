@@ -13,7 +13,7 @@ standalone [Marrow](https://marrowmc.com) on unmodified vanilla Minecraft
 
 ## Status
 
-**`v0.0.2` (100% parity with upstream `26.1.2-3.7.5`, 90/90 rows in [`PARITY.md`](PARITY.md)).**
+**`v0.0.3` (100% parity with upstream `26.1.2-3.7.5`, 90/90 rows in [`PARITY.md`](PARITY.md)).**
 
 - **Content:** 71 blocks (+ 11 fluid blocks), 11 fluids (10 upstream + standalone `milk`), 144 items, 3 entities (`infinity_nuke`, `trident_entity`, `launcher_projectile_entity`), 7 creative tabs (including 59 pre-charged/variant stacks in the Tools tab), 101 vanilla-format recipes, 111 custom machine recipes, 71 loot tables, 101 recipe advancements, 3 clean-room `.ogg` sounds, 1 damage type, 1 keybind, and 12 JSON locales.
 - **Core & Processing:** Fluid Extractor (9 recipes, powered 2x, 10-stage log stripping with live crack overlay), Latex Processing Unit, Dissolution Chamber (all 48 recipes, 8-slot ring GUI, lockable slots), Water Condensator, Sludge Refiner, Spores Recreator, Dye Mixer (16 dyes), Resourceful Furnace (3 parallel live smelting slots + essence), Material StoneWork Factory (6 generators + 4 pipeline stages), Marine Fisher, Potion Brewer (6-stage live `26.4.1` brewing), Mechanical Dirt (dark-room biome/structure monster spawning), Block Placer/Breaker (oriented placement + live block loot), Fluid Collector/Placer (waterlogging + evaporation), Washing Factory, Fermentation Station, Fluid Sieving Machine, and Ore/Fluid Laser Bases + Laser Drill (glowing lens-tinted 3D beams, Wither `ether_gas`, Nether `lava`).
