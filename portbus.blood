@@ -142,6 +142,55 @@ priv fn pb_mb_to_units(mb: i64) -> i64 {
     if mb > std.i64.MAX / u { std.i64.MAX } else { mb * u }
 }
 
+/// Encodes a fluid `ore_tag` as a canonical interned `MCP1` `meta_id` (`0` when untagged).
+/// Matches the `IfItemData.ore_tag` encoding used by ore-meat buckets.
+priv fn pb_ore_tag_to_meta(ore_tag: u64) -> Option<u32> needs { marrow.WorldWrite } {
+    if ore_tag == 0u64 { return .Some(0u32) }
+    let d: IfItemData = item_data_default()
+    d.ore_tag = ore_tag
+    let empty: [u8; 0] = []
+    let .Some(raw) = write_item_data_to_mcp1(empty, d, false, false, 0u32, 0u32) else { return .None }
+    let mid: u32 = marrow.WorldWrite.component_merge(component.META_ID_EMPTY, raw.view_of())
+    if mid == 0u32 || mid == marrow.META_ID_INVALID { return .None }
+    .Some(mid)
+}
+
+/// Decodes a `PortBus` fluid `meta_id` back to its `ore_tag` (`0` for plain `meta_id == 0`).
+/// Returns `.None` for `META_ID_INVALID`, unknown handles, or patches carrying unrelated metadata
+/// so fluid transfers never silently strip component data.
+priv fn pb_meta_to_ore_tag(meta_id: u32) -> Option<u64> needs { marrow.WorldRead } {
+    if meta_id == 0u32 { return .Some(0u64) }
+    if meta_id == marrow.META_ID_INVALID { return .None }
+    let .Some(raw) = read_host_mcp1(meta_id) else { return .None }
+    let d: IfItemData = read_item_data_from_mcp1(raw.view_of())
+    if d.ore_tag == 0u64 { return .None }
+    let ot: u64 = d.ore_tag
+    d.ore_tag = 0u64
+    if !item_data_is_empty(d) { return .None }
+    .Some(ot)
+}
+
+/// Builds a `PortSlotView` for an `IfTank`, preserving non-zero `ore_tag` in `meta_id`.
+priv fn pb_tank_slot_view(t: IfTank) -> marrow.PortSlotView needs { marrow.WorldWrite } {
+    if t.amount <= 0i32 || t.fluid_hash == 0u64 {
+        return marrow.PortSlotView {
+            resource_hash: 0u64,
+            amount: 0i64,
+            capacity: pb_mb_to_units(t.cap.to_i64()),
+            meta_id: 0u32,
+            flags: marrow.PORT_FLAG_DYNAMIC,
+        }
+    }
+    let mid: u32 = pb_ore_tag_to_meta(t.ore_tag) ?? marrow.META_ID_INVALID
+    marrow.PortSlotView {
+        resource_hash: t.fluid_hash,
+        amount: pb_mb_to_units(t.amount.to_i64()),
+        capacity: pb_mb_to_units(t.cap.to_i64()),
+        meta_id: mid,
+        flags: marrow.PORT_FLAG_DYNAMIC,
+    }
+}
+
 /// Registers all applicable `PORT_FLAG_DYNAMIC` endpoints for `m`.
 pub fn portbus_register_machine(mut m: MachineNode) needs { marrow.WorldWrite } {
     let sp: MachineSpec = machine_spec(m.kind)
@@ -441,55 +490,74 @@ pub fn if_fluid_insert(mut st: LiveState, idx: u64, face: u8, fluid_hash: u64, o
     acc
 }
 
-/// Extracts up to `max_amount` mB from IF machine `idx` output tanks (returns `(fluid_hash, ore_tag, amount)`).
+/// Extracts up to `max_amount` mB from IF machine `idx` output tanks, optionally requiring `ore_tag == want_ore_tag`.
+/// Returns `(fluid_hash, ore_tag, amount)`.
 @budget(max_heap_allocs: 0)
-pub fn if_fluid_extract(mut st: LiveState, idx: u64, face: u8, want_fluid: u64, max_amount: i32, simulate: bool) -> (u64, u64, i32) {
+pub fn if_fluid_extract_tagged(mut st: LiveState, idx: u64, face: u8, want_fluid: u64, match_tag: bool, want_ore_tag: u64, max_amount: i32, simulate: bool) -> (u64, u64, i32) {
     if max_amount <= 0i32 || idx >= st.machines.len() { return (0u64, 0u64, 0i32) }
     if !face_allows(st.machines[idx].side_io.fluid_out, face) { return (0u64, 0u64, 0i32) }
     let k: u8 = st.machines[idx].kind
     if tank_is_output(k, 0u8) && st.machines[idx].tank_a.amount > 0i32 {
         let fh: u64 = st.machines[idx].tank_a.fluid_hash
         let ot: u64 = st.machines[idx].tank_a.ore_tag
-        let got: i32 = tank_drain(mut st.machines[idx].tank_a, want_fluid, max_amount, simulate)
-        if got > 0i32 { if !simulate { st.dirty = true }; return (fh, ot, got) }
+        if !match_tag || ot == want_ore_tag {
+            let got: i32 = tank_drain(mut st.machines[idx].tank_a, want_fluid, max_amount, simulate)
+            if got > 0i32 { if !simulate { st.dirty = true }; return (fh, ot, got) }
+        }
     }
     if tank_is_output(k, 1u8) && st.machines[idx].tank_b.amount > 0i32 {
         let fh: u64 = st.machines[idx].tank_b.fluid_hash
         let ot: u64 = st.machines[idx].tank_b.ore_tag
-        let got: i32 = tank_drain(mut st.machines[idx].tank_b, want_fluid, max_amount, simulate)
-        if got > 0i32 { if !simulate { st.dirty = true }; return (fh, ot, got) }
+        if !match_tag || ot == want_ore_tag {
+            let got: i32 = tank_drain(mut st.machines[idx].tank_b, want_fluid, max_amount, simulate)
+            if got > 0i32 { if !simulate { st.dirty = true }; return (fh, ot, got) }
+        }
     }
     (0u64, 0u64, 0i32)
 }
 
-/// Inserts fluid into any block at `pos` (IF or cross-mod `PortBus`).
+/// Extracts up to `max_amount` mB from IF machine `idx` output tanks (returns `(fluid_hash, ore_tag, amount)`).
+@budget(max_heap_allocs: 0)
+pub fn if_fluid_extract(mut st: LiveState, idx: u64, face: u8, want_fluid: u64, max_amount: i32, simulate: bool) -> (u64, u64, i32) {
+    if_fluid_extract_tagged(mut st, idx, face, want_fluid, false, 0u64, max_amount, simulate)
+}
+
+/// Inserts fluid into any block at `pos` (IF or cross-mod `PortBus`), preserving `ore_tag` via `meta_id`.
 pub fn world_fluid_insert(mut st: LiveState, pos: BlockCoord, face: u8, fluid_hash: u64, ore_tag: u64, amount: i32, simulate: bool) -> i32 needs { marrow.WorldWrite } {
     if fluid_hash == 0u64 || amount <= 0i32 { return 0i32 }
     if find_machine(st.machines.view_of(), pos) is .Some(idx) {
         return if_fluid_insert(mut st, idx, face, fluid_hash, ore_tag, amount, simulate)
     }
+    let .Some(mid) = pb_ore_tag_to_meta(ore_tag) else { return 0i32 }
     let u: i64 = resource.FLUID_UNITS_PER_MB
     let want_u: i64 = pb_mb_to_units(amount.to_i64())
     let use_face: u8 = face
-    let sim_u: i64 = marrow.WorldWrite.port_insert(pos.dim, pos.x, pos.y, pos.z, face, marrow.PORT_DOMAIN_FLUID, fluid_hash, 0u32, want_u, true)
+    let sim_u: i64 = marrow.WorldWrite.port_insert(pos.dim, pos.x, pos.y, pos.z, face, marrow.PORT_DOMAIN_FLUID, fluid_hash, mid, want_u, true)
     if sim_u < u && face != FACE_NONE {
         use_face = FACE_NONE
-        sim_u = marrow.WorldWrite.port_insert(pos.dim, pos.x, pos.y, pos.z, FACE_NONE, marrow.PORT_DOMAIN_FLUID, fluid_hash, 0u32, want_u, true)
+        sim_u = marrow.WorldWrite.port_insert(pos.dim, pos.x, pos.y, pos.z, FACE_NONE, marrow.PORT_DOMAIN_FLUID, fluid_hash, mid, want_u, true)
     }
     let fit_mb: i64 = clamp_i64(if sim_u >= u { sim_u / u } else { 0i64 }, 0i64, amount.to_i64())
     if fit_mb <= 0i64 || simulate { return fit_mb.to_i32() }
-    let mv: i64 = marrow.WorldWrite.port_insert(pos.dim, pos.x, pos.y, pos.z, use_face, marrow.PORT_DOMAIN_FLUID, fluid_hash, 0u32, fit_mb * u, false)
+    let mv: i64 = marrow.WorldWrite.port_insert(pos.dim, pos.x, pos.y, pos.z, use_face, marrow.PORT_DOMAIN_FLUID, fluid_hash, mid, fit_mb * u, false)
     clamp_i64(if mv >= u { mv / u } else { 0i64 }, 0i64, fit_mb).to_i32()
 }
 
-/// Extracts fluid from any block at `pos` (IF or cross-mod `PortBus`).
-pub fn world_fluid_extract(mut st: LiveState, pos: BlockCoord, face: u8, want_fluid: u64, max_amount: i32, simulate: bool) -> (u64, u64, i32) needs { marrow.WorldRead, marrow.WorldWrite } {
+/// Extracts fluid from any block at `pos` (IF or cross-mod `PortBus`), preserving `ore_tag` via `meta_id`.
+/// When `match_tag` is `true`, only extracts fluid matching `want_ore_tag`.
+pub fn world_fluid_extract_tagged(mut st: LiveState, pos: BlockCoord, face: u8, want_fluid: u64, match_tag: bool, want_ore_tag: u64, max_amount: i32, simulate: bool) -> (u64, u64, i32) needs { marrow.WorldRead, marrow.WorldWrite } {
     if max_amount <= 0i32 { return (0u64, 0u64, 0i32) }
     if find_machine(st.machines.view_of(), pos) is .Some(idx) {
-        return if_fluid_extract(mut st, idx, face, want_fluid, max_amount, simulate)
+        return if_fluid_extract_tagged(mut st, idx, face, want_fluid, match_tag, want_ore_tag, max_amount, simulate)
     }
     let fh: u64 = want_fluid
-    if fh == 0u64 {
+    let mid: u32 = 0u32
+    let ot: u64 = 0u64
+    if match_tag && fh != 0u64 {
+        let .Some(wm) = pb_ore_tag_to_meta(want_ore_tag) else { return (0u64, 0u64, 0i32) }
+        mid = wm
+        ot = want_ore_tag
+    } else {
         let buf: [marrow.PortSlotView; 8] = [marrow.port_slot_view_empty(); 8]
         let n: u32 = marrow.WorldRead.port_slots_query(pos.dim, pos.x, pos.y, pos.z, face, marrow.PORT_DOMAIN_FLUID, 0u32, mut buf)
         if n == 0u32 && face != FACE_NONE {
@@ -498,7 +566,19 @@ pub fn world_fluid_extract(mut st: LiveState, pos: BlockCoord, face: u8, want_fl
         let lim: u64 = if n.to_u64() > 8u64 { 8u64 } else { n.to_u64() }
         let i: u64 = 0u64
         while i < lim {
-            if buf[i].resource_hash != 0u64 && buf[i].amount >= resource.FLUID_UNITS_PER_MB { fh = buf[i].resource_hash; break }
+            if buf[i].resource_hash != 0u64
+                && buf[i].amount >= resource.FLUID_UNITS_PER_MB
+                && (want_fluid == 0u64 || buf[i].resource_hash == want_fluid)
+            {
+                if pb_meta_to_ore_tag(buf[i].meta_id) is .Some(slot_ot) {
+                    if !match_tag || slot_ot == want_ore_tag {
+                        fh = buf[i].resource_hash
+                        mid = buf[i].meta_id
+                        ot = slot_ot
+                        break
+                    }
+                }
+            }
             i += 1u64
         }
     }
@@ -506,17 +586,22 @@ pub fn world_fluid_extract(mut st: LiveState, pos: BlockCoord, face: u8, want_fl
     let u: i64 = resource.FLUID_UNITS_PER_MB
     let want_u: i64 = pb_mb_to_units(max_amount.to_i64())
     let use_face: u8 = face
-    let sim_u: i64 = marrow.WorldWrite.port_extract(pos.dim, pos.x, pos.y, pos.z, face, marrow.PORT_DOMAIN_FLUID, fh, 0u32, want_u, true)
+    let sim_u: i64 = marrow.WorldWrite.port_extract(pos.dim, pos.x, pos.y, pos.z, face, marrow.PORT_DOMAIN_FLUID, fh, mid, want_u, true)
     if sim_u < u && face != FACE_NONE {
         use_face = FACE_NONE
-        sim_u = marrow.WorldWrite.port_extract(pos.dim, pos.x, pos.y, pos.z, FACE_NONE, marrow.PORT_DOMAIN_FLUID, fh, 0u32, want_u, true)
+        sim_u = marrow.WorldWrite.port_extract(pos.dim, pos.x, pos.y, pos.z, FACE_NONE, marrow.PORT_DOMAIN_FLUID, fh, mid, want_u, true)
     }
     let fit_mb: i64 = clamp_i64(if sim_u >= u { sim_u / u } else { 0i64 }, 0i64, max_amount.to_i64())
     if fit_mb <= 0i64 { return (0u64, 0u64, 0i32) }
-    if simulate { return (fh, 0u64, fit_mb.to_i32()) }
-    let mv: i64 = marrow.WorldWrite.port_extract(pos.dim, pos.x, pos.y, pos.z, use_face, marrow.PORT_DOMAIN_FLUID, fh, 0u32, fit_mb * u, false)
+    if simulate { return (fh, ot, fit_mb.to_i32()) }
+    let mv: i64 = marrow.WorldWrite.port_extract(pos.dim, pos.x, pos.y, pos.z, use_face, marrow.PORT_DOMAIN_FLUID, fh, mid, fit_mb * u, false)
     let got: i32 = clamp_i64(if mv >= u { mv / u } else { 0i64 }, 0i64, fit_mb).to_i32()
-    if got > 0i32 { (fh, 0u64, got) } else { (0u64, 0u64, 0i32) }
+    if got > 0i32 { (fh, ot, got) } else { (0u64, 0u64, 0i32) }
+}
+
+/// Extracts fluid from any block at `pos` (IF or cross-mod `PortBus`).
+pub fn world_fluid_extract(mut st: LiveState, pos: BlockCoord, face: u8, want_fluid: u64, max_amount: i32, simulate: bool) -> (u64, u64, i32) needs { marrow.WorldRead, marrow.WorldWrite } {
+    world_fluid_extract_tagged(mut st, pos, face, want_fluid, false, 0u64, max_amount, simulate)
 }
 
 // --- Item I/O ---
@@ -799,7 +884,7 @@ pub fn tick_sided_auto_io(mut st: LiveState, idx: u64) needs { marrow.WorldRead,
             if fh != 0u64 && amt > 0i32 {
                 let can: i32 = world_fluid_insert(mut st, np, opp, fh, ot, amt, true)
                 if can > 0i32 {
-                    let (_, _, taken) = if_fluid_extract(mut st, idx, f, fh, can, false)
+                    let (_, _, taken) = if_fluid_extract_tagged(mut st, idx, f, fh, true, ot, can, false)
                     if taken > 0i32 {
                         let put: i32 = world_fluid_insert(mut st, np, opp, fh, ot, taken, false)
                         if put < taken {
@@ -815,7 +900,7 @@ pub fn tick_sided_auto_io(mut st: LiveState, idx: u64) needs { marrow.WorldRead,
             if fh != 0u64 && amt > 0i32 {
                 let can: i32 = if_fluid_insert(mut st, idx, f, fh, ot, amt, true)
                 if can > 0i32 {
-                    let (_, _, taken) = world_fluid_extract(mut st, np, opp, fh, can, false)
+                    let (_, _, taken) = world_fluid_extract_tagged(mut st, np, opp, fh, true, ot, can, false)
                     if taken > 0i32 {
                         let _ = if_fluid_insert(mut st, idx, f, fh, ot, taken, false)
                     }
@@ -940,22 +1025,33 @@ pub fn handle_port_io(mut st: LiveState, req: marrow.PortIoRequest) needs { marr
             let ta: IfTank = st.machines[idx].tank_a
             let tb: IfTank = st.machines[idx].tank_b
             let tc: IfTank = st.machines[idx].tank_c
-            if ta.cap > 0i32 { vs[cnt] = marrow.PortSlotView { resource_hash: ta.fluid_hash, amount: pb_mb_to_units(ta.amount.to_i64()), capacity: pb_mb_to_units(ta.cap.to_i64()), meta_id: 0u32, flags: marrow.PORT_FLAG_DYNAMIC }; cnt += 1u64 }
-            if tb.cap > 0i32 { vs[cnt] = marrow.PortSlotView { resource_hash: tb.fluid_hash, amount: pb_mb_to_units(tb.amount.to_i64()), capacity: pb_mb_to_units(tb.cap.to_i64()), meta_id: 0u32, flags: marrow.PORT_FLAG_DYNAMIC }; cnt += 1u64 }
-            if tc.cap > 0i32 { vs[cnt] = marrow.PortSlotView { resource_hash: tc.fluid_hash, amount: pb_mb_to_units(tc.amount.to_i64()), capacity: pb_mb_to_units(tc.cap.to_i64()), meta_id: 0u32, flags: marrow.PORT_FLAG_DYNAMIC }; cnt += 1u64 }
-            let _: bool = marrow.port_io_reply_slots(cnt.to_u32(), vs[0u64..cnt])
+            if ta.cap > 0i32 { vs[cnt] = pb_tank_slot_view(ta); cnt += 1u64 }
+            if tb.cap > 0i32 { vs[cnt] = pb_tank_slot_view(tb); cnt += 1u64 }
+            if tc.cap > 0i32 { vs[cnt] = pb_tank_slot_view(tc); cnt += 1u64 }
+            let s0: u64 = if req.slot_start.to_u64() > cnt { cnt } else { req.slot_start.to_u64() }
+            let want: u64 = if req.amount > 0i64 && req.amount.to_u64() < cnt { req.amount.to_u64() } else { cnt }
+            let s1: u64 = if s0 + want > cnt { cnt } else { s0 + want }
+            let _: bool = marrow.port_io_reply_slots(cnt.to_u32(), vs[s0..s1])
+            return
+        }
+        if req.meta_id == marrow.META_ID_INVALID || req.amount <= 0i64 {
+            let _: bool = marrow.port_io_reply_amount(0i64)
+            return
+        }
+        let .Some(ore_tag) = pb_meta_to_ore_tag(req.meta_id) else {
+            let _: bool = marrow.port_io_reply_amount(0i64)
             return
         }
         let u: i64 = resource.FLUID_UNITS_PER_MB
         let req_mb: i64 = if req.amount >= u { req.amount / u } else { 0i64 }
         let lim: i32 = clamp_i64(req_mb, 0i64, 1_000_000i64).to_i32()
         if req.op == marrow.PORT_IO_OP_INSERT {
-            let moved_mb: i32 = if lim > 0i32 { if_fluid_insert(mut st, idx, face, req.resource_hash, 0u64, lim, req.simulate) } else { 0i32 }
+            let moved_mb: i32 = if lim > 0i32 { if_fluid_insert(mut st, idx, face, req.resource_hash, ore_tag, lim, req.simulate) } else { 0i32 }
             let _: bool = marrow.port_io_reply_amount(pb_mb_to_units(moved_mb.to_i64()))
             return
         }
         if req.op == marrow.PORT_IO_OP_EXTRACT {
-            let (_, _, got) = if lim > 0i32 { if_fluid_extract(mut st, idx, face, req.resource_hash, lim, req.simulate) } else { (0u64, 0u64, 0i32) }
+            let (_, _, got) = if lim > 0i32 { if_fluid_extract_tagged(mut st, idx, face, req.resource_hash, true, ore_tag, lim, req.simulate) } else { (0u64, 0u64, 0i32) }
             let _: bool = marrow.port_io_reply_amount(pb_mb_to_units(got.to_i64()))
             return
         }
