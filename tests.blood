@@ -711,7 +711,7 @@ test "sim_nuke_voices_creative_tab_stasis_and_fuel_remainder" {
         burn_ticks: 20_000i32, speed_mult: 1.0f32,
         remainder_hash: id_h("minecraft:bucket"), remainder_meta_id: 0u32,
     })
-    let mob: ai.EntityId = ai.EntityId { bits: 42u64 }
+    let mob: ai.EntityId = marrow.sim_add_entity(sim, "minecraft:sheep", 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 }, 0.6f32, 1.95f32, 20.0f32)
     marrow.sim_set_entity_nbt(sim, mob, "{Color:14b}")
     provide { marrow.SimHost(sim) } {
         let _ = marrow.WorldWrite.chunk_force(0i32, 0i32, 0i32, true)
@@ -782,7 +782,7 @@ test "pillar_p4_essence_math_snbt_cap_and_industry_ops" {
     mid_b.push_str("\"}")
     let mid_v: Vec<u8> = std.bytes.Bytes.into_vec(move mid_b)
     let .Ok { value: mid_s } = (try std.text.from_utf8_slice(mid_v.view_of())) else { assert false; return }
-    let mid_mob: ai.EntityId = ai.EntityId { bits: 9000u64 }
+    let mid_mob: ai.EntityId = marrow.sim_add_entity(sim, "minecraft:villager", 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 }, 0.6f32, 1.95f32, 20.0f32)
     marrow.sim_set_entity_nbt(sim, mid_mob, mid_s)
     // >64 KiB SNBT MUST still fail closed without voiding the mob!
     let big_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65_600u64)
@@ -792,7 +792,7 @@ test "pillar_p4_essence_math_snbt_cap_and_industry_ops" {
     big_b.push_str("\"}")
     let big_v: Vec<u8> = std.bytes.Bytes.into_vec(move big_b)
     let .Ok { value: big_s } = (try std.text.from_utf8_slice(big_v.view_of())) else { assert false; return }
-    let huge_mob: ai.EntityId = ai.EntityId { bits: 9001u64 }
+    let huge_mob: ai.EntityId = marrow.sim_add_entity(sim, "minecraft:villager", 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 }, 0.6f32, 1.95f32, 20.0f32)
     marrow.sim_set_entity_nbt(sim, huge_mob, big_s)
     provide { marrow.SimHost(sim) } {
         assert capture_entity_snbt(mid_mob).is_some()
