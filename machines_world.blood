@@ -1765,7 +1765,7 @@ pub fn tick_transporter(mut st: LiveState, idx: u64) needs { marrow.WorldRead, m
                             let dopp: u8 = dir_opp(df)
                             let can: i32 = world_fluid_insert(mut st, dp, dopp, fh, ot, amt, true)
                             if can > 0i32 {
-                                let (_, _, taken) = world_fluid_extract(mut st, sp, sopp, fh, can, false)
+                                let (_, _, taken) = world_fluid_extract_tagged(mut st, sp, sopp, fh, true, ot, can, false)
                                 if taken > 0i32 {
                                     let _ = world_fluid_insert(mut st, dp, dopp, fh, ot, taken, false)
                                     break

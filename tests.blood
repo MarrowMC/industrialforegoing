@@ -907,3 +907,177 @@ test "issue_6_portbus_fluid_81_units_per_mb" {
         assert got_zero == 0i32
     }
 }
+
+test "issue_9_portbus_preserves_ore_meat_meta_id" {
+    let sim = marrow.sim_new()
+    defer std.sync.Shared.release_mutex<marrow.SimState>(move sim)
+    let raw_meat: u64 = if_hash("raw_ore_meat")
+    let ferm_meat: u64 = if_hash("fermented_ore_meat")
+    let iron_tag: u64 = id_h("c:raw_materials/iron")
+    let gold_tag: u64 = id_h("c:raw_materials/gold")
+    let p_wf: BlockCoord = BlockCoord { dim: 0i32, x: 1i32, y: 64i32, z: 0i32 }
+    let p_fm: BlockCoord = BlockCoord { dim: 0i32, x: 5i32, y: 64i32, z: 0i32 }
+    let p_fs: BlockCoord = BlockCoord { dim: 0i32, x: 9i32, y: 64i32, z: 0i32 }
+    let p_fm_gold: BlockCoord = BlockCoord { dim: 0i32, x: 13i32, y: 64i32, z: 0i32 }
+    let p_ext: BlockCoord = BlockCoord { dim: 0i32, x: 15i32, y: 64i32, z: 0i32 }
+
+    let st: LiveState = live_state_new()
+    st.cfg.free_energy = false
+
+    let wf: MachineNode = machine_node_new(p_wf, MK_WASHING_FACTORY, DIR_NORTH, st.cfg)
+    wf.energy = 10_000i64
+    wf.slots[0u64] = stack_new(id_h("minecraft:raw_gold"), 1i32, 0u32)
+    let _ = tank_fill(mut wf.tank_a, if_hash("meat"), 100i32, false)
+    st.machines.push(move wf)
+
+    let fm: MachineNode = machine_node_new(p_fm, MK_FERMENTATION_STATION, DIR_NORTH, st.cfg)
+    fm.energy = 10_000i64
+    fm.mode_a = 0u8
+    fm.mode_b = 2u8
+    let _ = tank_fill_tagged(mut fm.tank_a, raw_meat, iron_tag, 1000i32, false)
+    st.machines.push(move fm)
+
+    let fs: MachineNode = machine_node_new(p_fs, MK_FLUID_SIEVING, DIR_NORTH, st.cfg)
+    fs.energy = 10_000i64
+    fs.slots[0u64] = stack_new(id_h("minecraft:sand"), 2i32, 0u32)
+    st.machines.push(move fs)
+
+    let fm_gold: MachineNode = machine_node_new(p_fm_gold, MK_FERMENTATION_STATION, DIR_NORTH, st.cfg)
+    fm_gold.energy = 10_000i64
+    st.machines.push(move fm_gold)
+
+    // 1. Tick 105 times: Fermentation Station yields 2,000 mB iron fermented_ore_meat;
+    //    Washing Factory yields 100 mB gold raw_ore_meat.
+    provide { marrow.SimHost(sim) } {
+        let _ = marrow.WorldWrite.chunk_force(0i32, 0i32, 0i32, true)
+        let t: u32 = 0u32
+        while t < 105u32 {
+            tick_all_machines(mut st)
+            t += 1u32
+        }
+    }
+    assert st.machines[0u64].tank_b.amount == 100i32 && st.machines[0u64].tank_b.ore_tag == gold_tag
+    assert st.machines[1u64].tank_b.amount == 2000i32 && st.machines[1u64].tank_b.ore_tag == iron_tag
+
+    // 2. QUERY Fermentation Station fluid slot 1 directly (slot_start = 1) and verify non-zero meta_id.
+    let q_fm: marrow.PortIoRequest = if_t_pio_req(marrow.PORT_IO_OP_QUERY, p_fm, marrow.PORT_DOMAIN_FLUID, 0u64, 1i64, false)
+    q_fm.slot_start = 1u32
+    marrow.sim_set_port_io_request(sim, .Some(q_fm))
+    provide { marrow.SimHost(sim) } { handle_port_io(mut st, q_fm) }
+    let .Some(q_fm_rep) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+    assert q_fm_rep.amount_or_total == 3i64 && q_fm_rep.slots.len() == 1u64
+    let fm_slot: marrow.PortSlotView = q_fm_rep.slots[0u64]
+    assert fm_slot.resource_hash == ferm_meat
+    assert fm_slot.amount == 2000i64 * resource.FLUID_UNITS_PER_MB
+    assert fm_slot.meta_id != 0u32 && fm_slot.meta_id != marrow.META_ID_INVALID
+    let iron_meta: u32 = fm_slot.meta_id
+
+    // 3. QUERY Washing Factory: empty tank_a stays meta_id 0; gold raw_ore_meat gets a distinct meta_id.
+    let q_wf: marrow.PortIoRequest = if_t_pio_req(marrow.PORT_IO_OP_QUERY, p_wf, marrow.PORT_DOMAIN_FLUID, 0u64, 8i64, false)
+    marrow.sim_set_port_io_request(sim, .Some(q_wf))
+    provide { marrow.SimHost(sim) } { handle_port_io(mut st, q_wf) }
+    let .Some(q_wf_rep) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+    assert q_wf_rep.slots.len() == 2u64
+    assert q_wf_rep.slots[0u64].meta_id == 0u32
+    let wf_slot: marrow.PortSlotView = q_wf_rep.slots[1u64]
+    assert wf_slot.resource_hash == raw_meat && wf_slot.amount == 8_100i64
+    assert wf_slot.meta_id != 0u32 && wf_slot.meta_id != marrow.META_ID_INVALID && wf_slot.meta_id != iron_meta
+    let gold_meta: u32 = wf_slot.meta_id
+
+    // 4. EXTRACT rejects untagged (0), mismatched (gold_meta), and META_ID_INVALID on the iron tank.
+    let e_plain: marrow.PortIoRequest = if_t_pio_req(marrow.PORT_IO_OP_EXTRACT, p_fm, marrow.PORT_DOMAIN_FLUID, ferm_meat, 8_100i64, false)
+    marrow.sim_set_port_io_request(sim, .Some(e_plain))
+    provide { marrow.SimHost(sim) } { handle_port_io(mut st, e_plain) }
+    let .Some(rep_ep) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+    assert rep_ep.amount_or_total == 0i64 && st.machines[1u64].tank_b.amount == 2000i32
+
+    let e_wrong: marrow.PortIoRequest = if_t_pio_req(marrow.PORT_IO_OP_EXTRACT, p_fm, marrow.PORT_DOMAIN_FLUID, ferm_meat, 8_100i64, false)
+    e_wrong.meta_id = gold_meta
+    marrow.sim_set_port_io_request(sim, .Some(e_wrong))
+    provide { marrow.SimHost(sim) } { handle_port_io(mut st, e_wrong) }
+    let .Some(rep_ew) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+    assert rep_ew.amount_or_total == 0i64 && st.machines[1u64].tank_b.amount == 2000i32
+
+    let e_inv: marrow.PortIoRequest = if_t_pio_req(marrow.PORT_IO_OP_EXTRACT, p_fm, marrow.PORT_DOMAIN_FLUID, ferm_meat, 8_100i64, false)
+    e_inv.meta_id = marrow.META_ID_INVALID
+    marrow.sim_set_port_io_request(sim, .Some(e_inv))
+    provide { marrow.SimHost(sim) } { handle_port_io(mut st, e_inv) }
+    let .Some(rep_ei) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+    assert rep_ei.amount_or_total == 0i64 && st.machines[1u64].tank_b.amount == 2000i32
+
+    // 5. EXTRACT 8,100 units (100 mB) with iron_meta and INSERT into Fluid Sieving Machine.
+    let e_ok: marrow.PortIoRequest = if_t_pio_req(marrow.PORT_IO_OP_EXTRACT, p_fm, marrow.PORT_DOMAIN_FLUID, fm_slot.resource_hash, 8_100i64, false)
+    e_ok.meta_id = iron_meta
+    marrow.sim_set_port_io_request(sim, .Some(e_ok))
+    provide { marrow.SimHost(sim) } { handle_port_io(mut st, e_ok) }
+    let .Some(rep_eo) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+    assert rep_eo.amount_or_total == 8_100i64 && st.machines[1u64].tank_b.amount == 1900i32
+
+    let i_ok: marrow.PortIoRequest = if_t_pio_req(marrow.PORT_IO_OP_INSERT, p_fs, marrow.PORT_DOMAIN_FLUID, fm_slot.resource_hash, 8_100i64, false)
+    i_ok.meta_id = iron_meta
+    marrow.sim_set_port_io_request(sim, .Some(i_ok))
+    provide { marrow.SimHost(sim) } { handle_port_io(mut st, i_ok) }
+    let .Some(rep_io) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+    assert rep_io.amount_or_total == 8_100i64
+    assert st.machines[2u64].tank_a.amount == 100i32
+    assert st.machines[2u64].tank_a.ore_tag == iron_tag
+
+    // 6. INSERT rejects mismatched gold_meta, untagged 0, and unknown/invalid meta_id (no mixing).
+    let i_mix: marrow.PortIoRequest = if_t_pio_req(marrow.PORT_IO_OP_INSERT, p_fs, marrow.PORT_DOMAIN_FLUID, ferm_meat, 8_100i64, false)
+    i_mix.meta_id = gold_meta
+    marrow.sim_set_port_io_request(sim, .Some(i_mix))
+    provide { marrow.SimHost(sim) } { handle_port_io(mut st, i_mix) }
+    let .Some(rep_im) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+    assert rep_im.amount_or_total == 0i64 && st.machines[2u64].tank_a.amount == 100i32 && st.machines[2u64].tank_a.ore_tag == iron_tag
+
+    let i_plain: marrow.PortIoRequest = if_t_pio_req(marrow.PORT_IO_OP_INSERT, p_fs, marrow.PORT_DOMAIN_FLUID, ferm_meat, 8_100i64, false)
+    marrow.sim_set_port_io_request(sim, .Some(i_plain))
+    provide { marrow.SimHost(sim) } { handle_port_io(mut st, i_plain) }
+    let .Some(rep_ip) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+    assert rep_ip.amount_or_total == 0i64 && st.machines[2u64].tank_a.amount == 100i32 && st.machines[2u64].tank_a.ore_tag == iron_tag
+
+    let i_unk: marrow.PortIoRequest = if_t_pio_req(marrow.PORT_IO_OP_INSERT, p_fm_gold, marrow.PORT_DOMAIN_FLUID, raw_meat, 8_100i64, false)
+    i_unk.meta_id = 0x7FFF_1234u32
+    marrow.sim_set_port_io_request(sim, .Some(i_unk))
+    provide { marrow.SimHost(sim) } { handle_port_io(mut st, i_unk) }
+    let .Some(rep_iu) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+    assert rep_iu.amount_or_total == 0i64 && st.machines[3u64].tank_a.amount == 0i32
+
+    // 7. raw_ore_meat preserves gold_tag across PortBus EXTRACT -> INSERT.
+    let e_raw: marrow.PortIoRequest = if_t_pio_req(marrow.PORT_IO_OP_EXTRACT, p_wf, marrow.PORT_DOMAIN_FLUID, wf_slot.resource_hash, 8_100i64, false)
+    e_raw.meta_id = gold_meta
+    marrow.sim_set_port_io_request(sim, .Some(e_raw))
+    provide { marrow.SimHost(sim) } { handle_port_io(mut st, e_raw) }
+    let .Some(rep_er) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+    assert rep_er.amount_or_total == 8_100i64 && st.machines[0u64].tank_b.amount == 0i32
+
+    let i_raw: marrow.PortIoRequest = if_t_pio_req(marrow.PORT_IO_OP_INSERT, p_fm_gold, marrow.PORT_DOMAIN_FLUID, wf_slot.resource_hash, 8_100i64, false)
+    i_raw.meta_id = gold_meta
+    marrow.sim_set_port_io_request(sim, .Some(i_raw))
+    provide { marrow.SimHost(sim) } { handle_port_io(mut st, i_raw) }
+    let .Some(rep_ir) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+    assert rep_ir.amount_or_total == 8_100i64
+    assert st.machines[3u64].tank_a.amount == 100i32 && st.machines[3u64].tank_a.ore_tag == gold_tag
+
+    // 8. Outbound world_fluid_insert / world_fluid_extract round-trip ore_tag via an external PortBus tank.
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.port_register(0i32, 15i32, 64i32, 0i32, FACE_NONE, marrow.PORT_DOMAIN_FLUID, marrow.PORT_ACCESS_BOTH, 81_000i64)
+        assert world_fluid_insert(mut st, p_ext, 0u8, ferm_meat, iron_tag, 250i32, false) == 250i32
+        assert world_fluid_insert(mut st, p_ext, 0u8, ferm_meat, gold_tag, 100i32, false) == 0i32
+        let (efh, eot, eamt) = world_fluid_extract(mut st, p_ext, 0u8, 0u64, 250i32, true)
+        assert efh == ferm_meat && eot == iron_tag && eamt == 250i32
+        let (cfh, cot, camt) = world_fluid_extract_tagged(mut st, p_ext, 0u8, efh, true, eot, 250i32, false)
+        assert cfh == ferm_meat && cot == iron_tag && camt == 250i32
+
+        // 9. Advance 105 ticks: Fluid Sieving Machine consumes 100 mB + 1 sand and emits 1 iron ingot.
+        let t2: u32 = 0u32
+        while t2 < 105u32 {
+            tick_all_machines(mut st)
+            t2 += 1u32
+        }
+    }
+    assert st.machines[2u64].tank_a.amount == 0i32
+    assert st.machines[2u64].slots[0u64].count == 1i32
+    assert st.machines[2u64].slots[4u64].item_hash == id_h("minecraft:iron_ingot")
+    assert st.machines[2u64].slots[4u64].count == 1i32
+}
