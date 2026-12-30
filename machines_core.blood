@@ -96,7 +96,6 @@ priv fn update_comparator(mut m: MachineNode) needs { marrow.WorldWrite } {
     }
 }
 
-/// Advances a `FluidExtractor` (works unpowered at 1x, or powered at 2x; strips/breaks logs after 10 wear hits).
 /// Deterministic negative breaker ID for `set_block_destroy_progress` (never collides with live entity IDs).
 @overflow(wrap)
 @budget(max_heap_allocs: 0)
@@ -105,14 +104,16 @@ pub fn extractor_breaker_id(c: BlockCoord) -> i32 {
     -((h & 0x3FFF_FFFFu32).to_i32() + 1i32)
 }
 
+/// Advances a `FluidExtractor` (unpowered 1x; powered 2.5x speed and 3x latex / 1x non-latex output; strips/breaks logs after 10 wear hits).
 priv fn tick_fluid_extractor(mut st: LiveState, idx: u64) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
     let (_, spd, eff, prc) = machine_addon_stats(st.machines[idx])
-    let mp: i32 = clamp_i32((100i32 * eff) / 100i32, 10i32, 1000i32)
+    // Upstream FluidExtractorTile returns WorkAction(1.0f, 0) unpowered and WorkAction(0.4f, 500)
+    // powered (2.5x speed). Scale the 100-unit bar by 2 so 10*spd (20t unpowered) and 25*spd
+    // (8t powered) are exact integers.
+    let mp: i32 = clamp_i32((200i32 * eff) / 100i32, 20i32, 2000i32)
     st.machines[idx].max_progress = mp
-    // Upstream Fluid Extractor works every 5 ticks when powered, slower (20 ticks) when unpowered;
-    // advance by 5*spd (or 20*spd if powered) so 100 = 20t unpowered / 5t powered.
     let powered: bool = machine_has_fe(st.machines[idx], 500i64, st.cfg)
-    let step: i32 = if powered { 10i32 * spd } else { 5i32 * spd }
+    let step: i32 = if powered { 25i32 * spd } else { 10i32 * spd }
     st.machines[idx].progress += step
     if st.machines[idx].progress < mp { return }
     st.machines[idx].progress = 0i32
@@ -137,8 +138,9 @@ priv fn tick_fluid_extractor(mut st: LiveState, idx: u64) needs { marrow.WorldRe
     let fh: u64 = st.recipes.fluid_extractor[ridx].fluid_hash
     let base_mb: i32 = st.recipes.fluid_extractor[ridx].amount_mb
     let break_bps: u32 = st.recipes.fluid_extractor[ridx].break_bps
-    let mult: i32 = (if powered { 2i32 } else { 1i32 }) * prc
-    let amt: i32 = base_mb * mult
+    // Upstream applies the 3x powered multiplier only when recipe.outputsLatex() is true.
+    let power_mult: i32 = if powered && fh == if_hash("latex") { 3i32 } else { 1i32 }
+    let amt: i32 = base_mb * power_mult * prc
     if tank_fill(mut st.machines[idx].tank_a, fh, amt, true) < amt { return }
     let _ = tank_fill(mut st.machines[idx].tank_a, fh, amt, false)
     if powered { let _ = machine_spend_fe(mut st.machines[idx], 500i64, st.cfg) }
@@ -160,7 +162,8 @@ priv fn tick_fluid_extractor(mut st: LiveState, idx: u64) needs { marrow.WorldRe
         }
     }
     let roll: u32 = (next_rng(mut st) % 10000u64).to_u32()
-    if roll < break_bps * mult.to_u32() {
+    // Upstream rolls recipe.breakChance once per work() operation, independent of power_mult.
+    if roll < break_bps * prc.to_u32() {
         let next_stage: u8 = if efound0 is .Some(k) {
             if st.extractions[k].block_hash != bm.block_hash { 1u8 } else { st.extractions[k].stage + 1u8 }
         } else { 1u8 }
