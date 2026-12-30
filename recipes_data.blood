@@ -53,7 +53,7 @@ pub struct FluidExtractorRecipe {
     pub is_default: bool
     /// Output fluid hash.
     pub fluid_hash: u64
-    /// Output fluid mB per operation (doubled when powered).
+    /// Output fluid mB per operation (tripled when powered for latex recipes).
     pub amount_mb: i32
     /// Chance per extraction to advance block wear (basis points, `100` = 1%).
     pub break_bps: u32
