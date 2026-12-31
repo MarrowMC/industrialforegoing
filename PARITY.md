@@ -41,7 +41,7 @@ The following legacy 1.19/1.20 items are **not** registered in upstream `1.21` o
 | --- | --- | --- | --- |
 | `machine_frame_{pity,simple,advanced,supreme}` | Block (4) | `done` | Custom rarity tooltip colors (Green/Aqua/Light Purple/Gold), tags, recipes |
 | `pink_slime_block` | Block | `done` | Translucent, bounce `1.0`/`0.8`, `MBLX_BOUNCE_SUPPRESS_FALL`, zero fall dmg, `MBLX_SKIP_SAME_NEIGHBOR`, `MBLX_HI_STICKY_SLIME` (does not stick to honey), `MBX2` `friction(0.8)` |
-| `fluid_extractor` | Block/BE | `done` | All 9 recipes, powered 3x latex (1x non-latex) at 2.5x speed / unpowered 1x, progressive 10-stage log stripping + external-break reset (#1665) + live `set_block_destroy_progress` crack overlay |
+| `fluid_extractor` | Block/BE | `done` | All 9 recipes, 100t unpowered / 40t powered (2.5x speed), 3x latex (1x non-latex) when powered, partial tank fill, 500 FE per `work()` op (incl. processing addons), 8-hit log stripping with `base * (powered ? 200 : 1)` latex break burst + external-break reset (#1665) + live `set_block_destroy_progress` crack overlay |
 | `latex_processing_unit` | Block/BE | `done` | 750 mB latex + 500 mB water -> 1 `dryrubber`, 20 FE/t, 100t, processing addon batching |
 | `dissolution_chamber` | Block/BE | `done` | All 48 recipes, exact 2-pass shapeless 8-slot matching, atomic commit, lockable slots, 8-slot ring GUI |
 | `latex`, `meat`, `sewage`, `essence`, `sludge`, `biofuel`, `ether_gas`, `raw_ore_meat`, `fermented_ore_meat` | Fluid (9) + Buckets | `done` | `TBL_FLUID` + `MFLX`, `ether_gas` `is_gas: true` `density: 0`, ore-tag preserved on buckets & IF tanks |
