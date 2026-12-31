@@ -1119,25 +1119,25 @@ test "fluid_extractor_powered_multiplier_and_speed" {
         result_state: "minecraft:air",
     })
 
-    // 0: unpowered oak (2 mB latex, 20t)
+    // 0: unpowered oak (2 mB latex, 100t)
     let m0: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 0i32, y: 64i32, z: 0i32 }, MK_FLUID_EXTRACTOR, DIR_NORTH, st.cfg)
-    // 1: powered oak (2 * 3 = 6 mB latex, 8t, 500 FE/op)
+    // 1: powered oak (2 * 3 = 6 mB latex, 40t, 500 FE/op)
     let m1: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 2i32, y: 64i32, z: 0i32 }, MK_FLUID_EXTRACTOR, DIR_NORTH, st.cfg)
     m1.energy = 5_000i64
-    // 2: powered non-latex sponge (10 * 1 = 10 mB water, 8t, 500 FE/op)
+    // 2: powered non-latex sponge (10 * 1 = 10 mB water, 40t, 500 FE/op)
     let m2: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 4i32, y: 64i32, z: 0i32 }, MK_FLUID_EXTRACTOR, DIR_NORTH, st.cfg)
     m2.energy = 5_000i64
-    // 3: powered acacia + processing tier 1 (4 * 3 * 2 = 24 mB latex, 8t)
+    // 3: powered acacia + processing tier 1 (2 ops * 4 * 3 = 24 mB latex, 40t, 1000 FE/cycle)
     let m3: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 6i32, y: 64i32, z: 0i32 }, MK_FLUID_EXTRACTOR, DIR_NORTH, st.cfg)
     m3.energy = 5_000i64
     m3.addons[0u64] = stack_new(if_hash("processing_addon_tier_1"), 1i32, 0u32)
-    // 4: unpowered non-latex sponge (10 mB water, 20t)
+    // 4: unpowered non-latex sponge (10 mB water, 100t)
     let m4: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 8i32, y: 64i32, z: 0i32 }, MK_FLUID_EXTRACTOR, DIR_NORTH, st.cfg)
-    // 5: powered oak + speed tier 1 (6 mB latex, 4t)
+    // 5: powered oak + speed tier 1 (6 mB latex, 20t)
     let m5: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 10i32, y: 64i32, z: 0i32 }, MK_FLUID_EXTRACTOR, DIR_NORTH, st.cfg)
     m5.energy = 5_000i64
     m5.addons[0u64] = stack_new(if_hash("speed_addon_tier_1"), 1i32, 0u32)
-    // 6: under-powered oak (499 FE < 500 FE -> unpowered 2 mB latex, 20t, FE untouched)
+    // 6: under-powered oak (499 FE < 500 FE -> unpowered 2 mB latex, 100t, FE untouched)
     let m6: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 12i32, y: 64i32, z: 0i32 }, MK_FLUID_EXTRACTOR, DIR_NORTH, st.cfg)
     m6.energy = 499i64
 
@@ -1160,37 +1160,39 @@ test "fluid_extractor_powered_multiplier_and_speed" {
         marrow.WorldWrite.set_block(0i32, 12i32, 64i32, 1i32, 101u32)
 
         let t: u32 = 1u32
-        while t <= 20u32 {
+        while t <= 100u32 {
             tick_all_machines(mut st)
-            if t == 3u32 {
+            if t == 19u32 {
                 assert st.machines[5u64].tank_a.amount == 0i32
             }
-            if t == 4u32 {
+            if t == 20u32 {
                 assert st.machines[5u64].tank_a.fluid_hash == latex_h && st.machines[5u64].tank_a.amount == 6i32
                 assert st.machines[5u64].energy == 4_500i64
             }
-            if t == 7u32 {
+            if t == 39u32 {
                 assert st.machines[1u64].tank_a.amount == 0i32
                 assert st.machines[2u64].tank_a.amount == 0i32
                 assert st.machines[3u64].tank_a.amount == 0i32
             }
-            if t == 8u32 {
+            if t == 40u32 {
                 assert st.machines[1u64].tank_a.fluid_hash == latex_h && st.machines[1u64].tank_a.amount == 6i32
                 assert st.machines[1u64].energy == 4_500i64
                 assert st.machines[2u64].tank_a.fluid_hash == water_h && st.machines[2u64].tank_a.amount == 10i32
                 assert st.machines[2u64].energy == 4_500i64
                 assert st.machines[3u64].tank_a.fluid_hash == latex_h && st.machines[3u64].tank_a.amount == 24i32
+                assert st.machines[3u64].energy == 4_000i64
             }
-            if t == 16u32 {
+            if t == 80u32 {
                 assert st.machines[1u64].tank_a.amount == 12i32 && st.machines[1u64].energy == 4_000i64
                 assert st.machines[2u64].tank_a.amount == 20i32 && st.machines[2u64].energy == 4_000i64
+                assert st.machines[3u64].tank_a.amount == 48i32 && st.machines[3u64].energy == 3_000i64
             }
-            if t == 19u32 {
+            if t == 99u32 {
                 assert st.machines[0u64].tank_a.amount == 0i32
                 assert st.machines[4u64].tank_a.amount == 0i32
                 assert st.machines[6u64].tank_a.amount == 0i32
             }
-            if t == 20u32 {
+            if t == 100u32 {
                 assert st.machines[0u64].tank_a.fluid_hash == latex_h && st.machines[0u64].tank_a.amount == 2i32
                 assert st.machines[0u64].energy == 0i64
                 assert st.machines[4u64].tank_a.fluid_hash == water_h && st.machines[4u64].tank_a.amount == 10i32
@@ -1200,14 +1202,16 @@ test "fluid_extractor_powered_multiplier_and_speed" {
             t += 1u32
         }
 
-        // Verify powered 3x latex multiplier does not inflate per-operation break_bps (100 bps = 1%).
+        // Verify powered 3x latex multiplier does not inflate per-operation break_bps (100 bps = 1%),
+        // and processing_addon_tier_1 rolls independently once per work() op (miss then hit).
         let seed: u64 = 1u64
         let probe: LiveState = live_state_new()
         let found_seed: bool = false
-        while seed < 10_000u64 {
+        while seed < 200_000u64 {
             probe.rng = seed
-            let r: u32 = (next_rng(mut probe) % 10000u64).to_u32()
-            if r >= 100u32 && r < 200u32 {
+            let r1: u32 = (next_rng(mut probe) % 10000u64).to_u32()
+            let r2: u32 = (next_rng(mut probe) % 10000u64).to_u32()
+            if r1 >= 100u32 && r1 < 200u32 && r2 < 100u32 {
                 found_seed = true
                 break
             }
@@ -1218,20 +1222,195 @@ test "fluid_extractor_powered_multiplier_and_speed" {
         let st_wear: LiveState = live_state_new()
         let mw: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 14i32, y: 64i32, z: 0i32 }, MK_FLUID_EXTRACTOR, DIR_NORTH, st_wear.cfg)
         mw.energy = 5_000i64
-        mw.progress = 175i32
+        mw.progress = 195i32
         st_wear.machines.push(move mw)
         marrow.WorldWrite.set_block(0i32, 14i32, 64i32, 1i32, 101u32)
         st_wear.rng = seed
         tick_all_machines(mut st_wear)
         assert st_wear.machines[0u64].tank_a.amount == 6i32
+        assert st_wear.machines[0u64].energy == 4_500i64
         assert st_wear.extractions.is_empty()
 
-        // Same roll in [100, 200) does advance wear when processing_addon_tier_1 (prc = 2 -> 200 bps) is installed.
+        // With processing_addon_tier_1 (2 ops), op 1 misses (r1 in [100, 200)) and op 2 hits (r2 < 100).
         st_wear.machines[0u64].addons[0u64] = stack_new(if_hash("processing_addon_tier_1"), 1i32, 0u32)
-        st_wear.machines[0u64].progress = 175i32
+        st_wear.machines[0u64].progress = 195i32
         st_wear.rng = seed
         tick_all_machines(mut st_wear)
         assert st_wear.machines[0u64].tank_a.amount == 18i32
+        assert st_wear.machines[0u64].energy == 3_500i64
         assert st_wear.extractions.len() == 1u64 && st_wear.extractions[0u64].stage == 1u8
+    }
+}
+
+test "fluid_extractor_wear_burst_partial_fill_and_addon_fe_issue_16" {
+    let sim = marrow.sim_new()
+    defer std.sync.Shared.release_mutex<marrow.SimState>(move sim)
+
+    let oak_h: u64 = id_h("minecraft:oak_log")
+    let sponge_h: u64 = id_h("minecraft:sponge")
+    let huge_h: u64 = id_h("minecraft:obsidian")
+    let latex_h: u64 = if_hash("latex")
+    let water_h: u64 = id_h("minecraft:water")
+
+    marrow.sim_set_block_meta(sim, 201u32, .Some(marrow.BlockMeta {
+        block_hash: oak_h, block_item_hash: oak_h, clone_item_hash: oak_h,
+        fluid_hash: 0u64, fluid_bucket_hash: 0u64, host_state_id: 201u32,
+        light_emission: 0u8, flags: 0u8,
+    }))
+    marrow.sim_set_block_meta(sim, 202u32, .Some(marrow.BlockMeta {
+        block_hash: sponge_h, block_item_hash: sponge_h, clone_item_hash: sponge_h,
+        fluid_hash: 0u64, fluid_bucket_hash: 0u64, host_state_id: 202u32,
+        light_emission: 0u8, flags: 0u8,
+    }))
+    marrow.sim_set_block_meta(sim, 203u32, .Some(marrow.BlockMeta {
+        block_hash: huge_h, block_item_hash: huge_h, clone_item_hash: huge_h,
+        fluid_hash: 0u64, fluid_bucket_hash: 0u64, host_state_id: 203u32,
+        light_emission: 0u8, flags: 0u8,
+    }))
+
+    provide { marrow.SimHost(sim) } {
+        let _ = marrow.WorldWrite.chunk_force(0i32, 0i32, 0i32, true)
+
+        // 1. 8-hit wear threshold (> 7) and powered/unpowered/non-latex break bursts.
+        let st: LiveState = live_state_new()
+        st.recipes.fluid_extractor.clear()
+        st.recipes.fluid_extractor.push(FluidExtractorRecipe {
+            input: IngSpec { hash: oak_h, is_tag: false },
+            is_default: false, fluid_hash: latex_h, amount_mb: 2i32,
+            break_bps: 10_000u32, result_state: "minecraft:air",
+        })
+        st.recipes.fluid_extractor.push(FluidExtractorRecipe {
+            input: IngSpec { hash: sponge_h, is_tag: false },
+            is_default: false, fluid_hash: water_h, amount_mb: 10i32,
+            break_bps: 10_000u32, result_state: "minecraft:air",
+        })
+        st.recipes.fluid_extractor.push(FluidExtractorRecipe {
+            input: IngSpec { hash: huge_h, is_tag: false },
+            is_default: false, fluid_hash: latex_h, amount_mb: 1_000_000_000i32,
+            break_bps: 10_000u32, result_state: "minecraft:air",
+        })
+
+        // m0: powered oak (2 mB base -> 6 mB/hit; 8th hit adds 2 * 200 = 400 mB bonus -> 448 mB total).
+        let m0: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 0i32, y: 64i32, z: 0i32 }, MK_FLUID_EXTRACTOR, DIR_NORTH, st.cfg)
+        m0.energy = 10_000i64
+        // m1: unpowered oak (2 mB/hit; 8th hit adds 2 * 1 = 2 mB bonus -> 18 mB total).
+        let m1: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 2i32, y: 64i32, z: 0i32 }, MK_FLUID_EXTRACTOR, DIR_NORTH, st.cfg)
+        // m2: powered non-latex sponge (10 mB/hit; 8th hit adds 0 bonus -> 80 mB total).
+        let m2: MachineNode = machine_node_new(BlockCoord { dim: 0i32, x: 4i32, y: 64i32, z: 0i32 }, MK_FLUID_EXTRACTOR, DIR_NORTH, st.cfg)
+        m2.energy = 10_000i64
+        st.machines.push(move m0)
+        st.machines.push(move m1)
+        st.machines.push(move m2)
+        marrow.WorldWrite.set_block(0i32, 0i32, 64i32, 1i32, 201u32)
+        marrow.WorldWrite.set_block(0i32, 2i32, 64i32, 1i32, 201u32)
+        marrow.WorldWrite.set_block(0i32, 4i32, 64i32, 1i32, 202u32)
+
+        let h: u32 = 1u32
+        while h <= 7u32 {
+            st.machines[0u64].progress = 199i32
+            st.machines[1u64].progress = 199i32
+            st.machines[2u64].progress = 199i32
+            tick_all_machines(mut st)
+            assert marrow.WorldRead.get_block(0i32, 0i32, 64i32, 1i32) == 201u32
+            assert marrow.WorldRead.get_block(0i32, 2i32, 64i32, 1i32) == 201u32
+            assert marrow.WorldRead.get_block(0i32, 4i32, 64i32, 1i32) == 202u32
+            h += 1u32
+        }
+        assert st.machines[0u64].tank_a.amount == 42i32
+        assert st.machines[1u64].tank_a.amount == 14i32
+        assert st.machines[2u64].tank_a.amount == 70i32
+
+        // 8th hit breaks all three and grants latex-only break burst.
+        st.machines[0u64].progress = 199i32
+        st.machines[1u64].progress = 199i32
+        st.machines[2u64].progress = 199i32
+        tick_all_machines(mut st)
+        assert marrow.WorldRead.get_block(0i32, 0i32, 64i32, 1i32) == 0u32
+        assert marrow.WorldRead.get_block(0i32, 2i32, 64i32, 1i32) == 0u32
+        assert marrow.WorldRead.get_block(0i32, 4i32, 64i32, 1i32) == 0u32
+        assert st.machines[0u64].tank_a.amount == 448i32 && st.machines[0u64].energy == 6_000i64
+        assert st.machines[1u64].tank_a.amount == 18i32 && st.machines[1u64].energy == 0i64
+        assert st.machines[2u64].tank_a.amount == 80i32 && st.machines[2u64].energy == 6_000i64
+        assert st.extractions[0u64].stage == 0u8 && st.extractions[0u64].block_hash == 0u64
+
+        // 2. Partial tank fill, full tank, mismatched fluid, and break-burst clamping + 81 droplets/mB.
+        st.machines[0u64].tank_a.amount = 998i32
+        st.machines[0u64].energy = 2_000i64
+        st.machines[0u64].progress = 199i32
+        marrow.WorldWrite.set_block(0i32, 0i32, 64i32, 1i32, 201u32)
+        tick_all_machines(mut st)
+        assert st.machines[0u64].tank_a.amount == 1000i32
+        assert pb_mb_to_units(st.machines[0u64].tank_a.amount.to_i64()) == 81_000i64
+        assert st.machines[0u64].energy == 1_500i64
+        // Already full: 0 FE spent, wear unchanged.
+        let stage_before: u8 = st.extractions[0u64].stage
+        st.machines[0u64].progress = 199i32
+        tick_all_machines(mut st)
+        assert st.machines[0u64].tank_a.amount == 1000i32 && st.machines[0u64].energy == 1_500i64
+        assert st.extractions[0u64].stage == stage_before
+        // Mismatched fluid in tank: 0 FE spent, wear unchanged.
+        st.machines[0u64].tank_a.fluid_hash = water_h
+        st.machines[0u64].tank_a.amount = 100i32
+        st.machines[0u64].progress = 199i32
+        tick_all_machines(mut st)
+        assert st.machines[0u64].tank_a.fluid_hash == water_h && st.machines[0u64].tank_a.amount == 100i32
+        assert st.machines[0u64].energy == 1_500i64
+        assert st.extractions[0u64].stage == stage_before
+        // Legacy save stage = 9 breaks cleanly and clamps 406 mB burst into 900/1000 mB tank.
+        st.machines[0u64].tank_a.fluid_hash = latex_h
+        st.machines[0u64].tank_a.amount = 900i32
+        st.extractions[0u64].stage = 9u8
+        st.machines[0u64].progress = 199i32
+        tick_all_machines(mut st)
+        assert marrow.WorldRead.get_block(0i32, 0i32, 64i32, 1i32) == 0u32
+        assert st.machines[0u64].tank_a.amount == 1000i32 && st.machines[0u64].energy == 1_000i64
+        assert st.extractions[0u64].stage == 0u8
+
+        // 3. Processing addon per-op FE: partial energy, tank-full mid-batch, break mid-batch, tier 2 (3 ops).
+        st.machines[0u64].addons[0u64] = stack_new(if_hash("processing_addon_tier_1"), 1i32, 0u32)
+        st.machines[0u64].tank_a = tank_new(1000i32)
+        st.machines[0u64].energy = 500i64
+        st.machines[0u64].progress = 199i32
+        marrow.WorldWrite.set_block(0i32, 0i32, 64i32, 1i32, 201u32)
+        tick_all_machines(mut st)
+        // Op 1 powered (6 mB, -500 FE), op 2 unpowered (2 mB, 0 FE).
+        assert st.machines[0u64].tank_a.amount == 8i32 && st.machines[0u64].energy == 0i64
+
+        // Tank fills on op 1 -> op 2 does not spend FE.
+        st.machines[0u64].tank_a.amount = 996i32
+        st.machines[0u64].energy = 5_000i64
+        st.machines[0u64].progress = 199i32
+        tick_all_machines(mut st)
+        assert st.machines[0u64].tank_a.amount == 1000i32 && st.machines[0u64].energy == 4_500i64
+
+        // Log breaks on op 1 -> op 2 sees air and does not spend FE.
+        st.machines[0u64].tank_a = tank_new(1000i32)
+        st.extractions[0u64].block_hash = oak_h
+        st.extractions[0u64].stage = 7u8
+        st.machines[0u64].energy = 5_000i64
+        st.machines[0u64].progress = 199i32
+        tick_all_machines(mut st)
+        assert marrow.WorldRead.get_block(0i32, 0i32, 64i32, 1i32) == 0u32
+        assert st.machines[0u64].tank_a.amount == 406i32 && st.machines[0u64].energy == 4_500i64
+
+        // Processing tier 2 (3 ops) charges 1,500 FE.
+        st.machines[0u64].addons[0u64] = stack_new(if_hash("processing_addon_tier_2"), 1i32, 0u32)
+        st.machines[0u64].tank_a = tank_new(1000i32)
+        st.machines[0u64].energy = 5_000i64
+        st.machines[0u64].progress = 199i32
+        marrow.WorldWrite.set_block(0i32, 0i32, 64i32, 1i32, 201u32)
+        tick_all_machines(mut st)
+        assert st.machines[0u64].tank_a.amount == 18i32 && st.machines[0u64].energy == 3_500i64
+
+        // 4. Huge custom recipe amount_mb saturates without i32 overflow.
+        st.machines[0u64].addons[0u64] = stack_empty()
+        st.machines[0u64].tank_a = tank_new(1000i32)
+        st.extractions[0u64].block_hash = huge_h
+        st.extractions[0u64].stage = 7u8
+        st.machines[0u64].energy = 5_000i64
+        st.machines[0u64].progress = 199i32
+        marrow.WorldWrite.set_block(0i32, 0i32, 64i32, 1i32, 203u32)
+        tick_all_machines(mut st)
+        assert st.machines[0u64].tank_a.amount == 1000i32 && st.machines[0u64].energy == 4_500i64
     }
 }

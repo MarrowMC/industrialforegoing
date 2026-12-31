@@ -57,7 +57,7 @@ pub struct FluidExtractorRecipe {
     pub amount_mb: i32
     /// Chance per extraction to advance block wear (basis points, `100` = 1%).
     pub break_bps: u32
-    /// Resulting block-state string once wear reaches stage 9.
+    /// Resulting block-state string once wear exceeds 7 (8 hits).
     pub result_state: str
 }
 

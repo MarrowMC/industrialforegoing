@@ -104,24 +104,51 @@ pub fn extractor_breaker_id(c: BlockCoord) -> i32 {
     -((h & 0x3FFF_FFFFu32).to_i32() + 1i32)
 }
 
-/// Advances a `FluidExtractor` (unpowered 1x; powered 2.5x speed and 3x latex / 1x non-latex output; strips/breaks logs after 10 wear hits).
-priv fn tick_fluid_extractor(mut st: LiveState, idx: u64) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
-    let (_, spd, eff, prc) = machine_addon_stats(st.machines[idx])
-    // Upstream FluidExtractorTile returns WorkAction(1.0f, 0) unpowered and WorkAction(0.4f, 500)
-    // powered (2.5x speed). Scale the 100-unit bar by 2 so 10*spd (20t unpowered) and 25*spd
-    // (8t powered) are exact integers.
-    let mp: i32 = clamp_i32((200i32 * eff) / 100i32, 20i32, 2000i32)
-    st.machines[idx].max_progress = mp
-    let powered: bool = machine_has_fe(st.machines[idx], 500i64, st.cfg)
-    let step: i32 = if powered { 25i32 * spd } else { 10i32 * spd }
-    st.machines[idx].progress += step
-    if st.machines[idx].progress < mp { return }
-    st.machines[idx].progress = 0i32
+/// Multiplies a non-negative mB amount by `mult`, saturating at `std.i32.MAX`.
+@budget(max_heap_allocs: 0)
+priv fn mul_mb_sat(base_mb: i32, mult: i64) -> i32 {
+    if base_mb <= 0i32 || mult <= 0i64 { return 0i32 }
+    let prod: i64 = base_mb.to_i64() * mult
+    if prod > std.i32.MAX.to_i64() { std.i32.MAX } else { prod.to_i32() }
+}
 
+/// Clears any tracked `ExtractionProgress` and crack overlay at `tgt`.
+priv fn reset_extraction_at(mut st: LiveState, tgt: BlockCoord, efound: Option<u64>, bid: i32) needs { marrow.WorldWrite } {
+    if efound is .Some(k) {
+        if st.extractions[k].block_hash != 0u64 || st.extractions[k].stage != 0u8 {
+            st.extractions[k].stage = 0u8
+            st.extractions[k].block_hash = 0u64
+            let _ = marrow.WorldWrite.set_block_destroy_progress(tgt.dim, bid, tgt.x, tgt.y, tgt.z, -1i32)
+        }
+    }
+}
+
+/// Runs one upstream `FluidExtractorTile.work()` operation, spending `500 FE` if powered and fluid was inserted.
+priv fn fluid_extractor_work_once(mut st: LiveState, idx: u64) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
     let tgt: BlockCoord = coord_step(st.machines[idx].pos, dir_opp(st.machines[idx].facing), 1i32)
     let sid: u32 = marrow.WorldRead.get_block(tgt.dim, tgt.x, tgt.y, tgt.z)
-    if sid == 0u32 || sid == marrow.BLOCK_UNLOADED { return }
-    let .Some(bm) = marrow.WorldRead.block_meta(sid) else { return }
+    if sid == marrow.BLOCK_UNLOADED { return }
+
+    let bid: i32 = extractor_breaker_id(tgt)
+    let ei0: u64 = 0u64
+    let efound0: Option<u64> = .None
+    while ei0 < st.extractions.len() {
+        if st.extractions[ei0].pos == tgt { efound0 = .Some(ei0); break }
+        ei0 += 1u64
+    }
+
+    if sid == 0u32 {
+        reset_extraction_at(mut st, tgt, efound0, bid)
+        return
+    }
+    let .Some(bm) = marrow.WorldRead.block_meta(sid) else {
+        reset_extraction_at(mut st, tgt, efound0, bid)
+        return
+    }
+    if bm.block_hash == id_h("minecraft:air") || bm.block_hash == id_h("minecraft:cave_air") || bm.block_hash == id_h("minecraft:void_air") {
+        reset_extraction_at(mut st, tgt, efound0, bid)
+        return
+    }
     let bh: u64 = if bm.block_item_hash != 0u64 { bm.block_item_hash } else { bm.block_hash }
 
     let found: Option<u64> = .None
@@ -134,54 +161,87 @@ priv fn tick_fluid_extractor(mut st: LiveState, idx: u64) needs { marrow.WorldRe
         }
         ri += 1u64
     }
-    let .Some(ridx) = found else { return }
-    let fh: u64 = st.recipes.fluid_extractor[ridx].fluid_hash
-    let base_mb: i32 = st.recipes.fluid_extractor[ridx].amount_mb
-    let break_bps: u32 = st.recipes.fluid_extractor[ridx].break_bps
-    // Upstream applies the 3x powered multiplier only when recipe.outputsLatex() is true.
-    let power_mult: i32 = if powered && fh == if_hash("latex") { 3i32 } else { 1i32 }
-    let amt: i32 = base_mb * power_mult * prc
-    if tank_fill(mut st.machines[idx].tank_a, fh, amt, true) < amt { return }
-    let _ = tank_fill(mut st.machines[idx].tank_a, fh, amt, false)
-    if powered { let _ = machine_spend_fe(mut st.machines[idx], 500i64, st.cfg) }
-    st.dirty = true
-
-    // Progressive wear with live crack overlay (resets if block changed externally, matching upstream #1665).
-    let bid: i32 = extractor_breaker_id(tgt)
-    let ei0: u64 = 0u64
-    let efound0: Option<u64> = .None
-    while ei0 < st.extractions.len() {
-        if st.extractions[ei0].pos == tgt { efound0 = .Some(ei0); break }
-        ei0 += 1u64
+    // Reset tracked wear if the target lost its recipe or changed block externally (upstream #1665).
+    let .Some(ridx) = found else {
+        reset_extraction_at(mut st, tgt, efound0, bid)
+        return
     }
     if efound0 is .Some(k0) {
         if st.extractions[k0].block_hash != 0u64 && st.extractions[k0].block_hash != bm.block_hash {
-            st.extractions[k0].stage = 0u8
-            st.extractions[k0].block_hash = bm.block_hash
-            let _ = marrow.WorldWrite.set_block_destroy_progress(tgt.dim, bid, tgt.x, tgt.y, tgt.z, -1i32)
+            reset_extraction_at(mut st, tgt, efound0, bid)
         }
     }
+    if st.machines[idx].tank_a.amount >= st.machines[idx].tank_a.cap { return }
+
+    let fh: u64 = st.recipes.fluid_extractor[ridx].fluid_hash
+    let base_mb: i32 = st.recipes.fluid_extractor[ridx].amount_mb
+    let break_bps: u32 = st.recipes.fluid_extractor[ridx].break_bps
+    let is_latex: bool = fh == if_hash("latex")
+    let powered: bool = machine_has_fe(st.machines[idx], 500i64, st.cfg)
+    // Upstream applies the 3x powered multiplier only when recipe.outputsLatex() is true.
+    let amt: i32 = mul_mb_sat(base_mb, if powered && is_latex { 3i64 } else { 1i64 })
+    // Upstream FluidUtils.insertForced accepts partial fills and skips FE/wear only when 0 mB fits.
+    if tank_fill(mut st.machines[idx].tank_a, fh, amt, false) <= 0i32 { return }
+    if powered { let _ = machine_spend_fe(mut st.machines[idx], 500i64, st.cfg) }
+    st.dirty = true
+
+    let cur_stage: u8 = if efound0 is .Some(k) {
+        if st.extractions[k].block_hash == bm.block_hash { st.extractions[k].stage } else { 0u8 }
+    } else { 0u8 }
     let roll: u32 = (next_rng(mut st) % 10000u64).to_u32()
-    // Upstream rolls recipe.breakChance once per work() operation, independent of power_mult.
-    if roll < break_bps * prc.to_u32() {
-        let next_stage: u8 = if efound0 is .Some(k) {
-            if st.extractions[k].block_hash != bm.block_hash { 1u8 } else { st.extractions[k].stage + 1u8 }
-        } else { 1u8 }
-        if next_stage >= 10u8 {
-            let rname: str = st.recipes.fluid_extractor[ridx].result_state.clone()
-            let rsid: u32 = if rname == "minecraft:air" { 0u32 } else { marrow.WorldRead.block_state_id(rname) ?? 0u32 }
-            let _ = marrow.WorldWrite.set_block_destroy_progress(tgt.dim, bid, tgt.x, tgt.y, tgt.z, -1i32)
-            marrow.WorldWrite.set_block(tgt.dim, tgt.x, tgt.y, tgt.z, rsid)
-            if efound0 is .Some(k) { st.extractions[k].stage = 0u8; st.extractions[k].block_hash = 0u64 }
-        } else {
-            if efound0 is .Some(k) {
-                st.extractions[k].block_hash = bm.block_hash
-                st.extractions[k].stage = next_stage
-            } else if st.extractions.len() < 4096u64 {
-                st.extractions.push(ExtractionProgress { pos: tgt, block_hash: bm.block_hash, stage: next_stage })
-            }
-            let _ = marrow.WorldWrite.set_block_destroy_progress(tgt.dim, bid, tgt.x, tgt.y, tgt.z, next_stage.to_i32())
+    let hit: bool = roll < break_bps
+    let next_stage: u8 = if hit {
+        if cur_stage < 255u8 { cur_stage + 1u8 } else { 255u8 }
+    } else {
+        cur_stage
+    }
+    // Upstream breaks/strips once progress > 7 (8 hits); also drains legacy saves carrying stage 8..=9.
+    if next_stage > 7u8 {
+        let rname: str = st.recipes.fluid_extractor[ridx].result_state.clone()
+        let rsid: u32 = if rname == "minecraft:air" { 0u32 } else { marrow.WorldRead.block_state_id(rname) ?? 0u32 }
+        let _ = marrow.WorldWrite.set_block_destroy_progress(tgt.dim, bid, tgt.x, tgt.y, tgt.z, -1i32)
+        if efound0 is .Some(k) { st.extractions[k].stage = 0u8; st.extractions[k].block_hash = 0u64 }
+        marrow.WorldWrite.set_block(tgt.dim, tgt.x, tgt.y, tgt.z, rsid)
+        if is_latex {
+            let bonus_mb: i32 = mul_mb_sat(base_mb, if powered { 200i64 } else { 1i64 })
+            let _ = tank_fill(mut st.machines[idx].tank_a, fh, bonus_mb, false)
         }
+    } else if hit {
+        if efound0 is .Some(k) {
+            st.extractions[k].block_hash = bm.block_hash
+            st.extractions[k].stage = next_stage
+        } else if st.extractions.len() < 4096u64 {
+            st.extractions.push(ExtractionProgress { pos: tgt, block_hash: bm.block_hash, stage: next_stage })
+        }
+        let _ = marrow.WorldWrite.set_block_destroy_progress(tgt.dim, bid, tgt.x, tgt.y, tgt.z, next_stage.to_i32())
+    }
+}
+
+/// Advances a `FluidExtractor` (100t unpowered / 40t powered base cadence; 3x latex / 1x non-latex
+/// when powered; partial tank fill; `500 FE` per `work()` op; strips/breaks after 8 wear hits with
+/// a `base * (powered ? 200 : 1)` latex burst).
+priv fn tick_fluid_extractor(mut st: LiveState, idx: u64) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    let (_, spd, eff, prc) = machine_addon_stats(st.machines[idx])
+    // Upstream FluidExtractorConfig.maxProgress = 100 (5s at 1/tick); WorkAction(1.0f, 0) unpowered
+    // and WorkAction(0.4f, 500) powered (2.5x speed). Scale the 100-tick bar by 2 so 2*spd (100t
+    // unpowered) and 5*spd (40t powered) are exact integers for all efficiency/speed tiers.
+    let mp: i32 = clamp_i32((200i32 * eff) / 100i32, 20i32, 2000i32)
+    st.machines[idx].max_progress = mp
+    let powered: bool = machine_has_fe(st.machines[idx], 500i64, st.cfg)
+    let step: i32 = if powered { 5i32 * spd } else { 2i32 * spd }
+    let cur_p: i32 = if st.machines[idx].progress < 0i32 { 0i32 } else { st.machines[idx].progress }
+    if step < mp && cur_p < mp - step {
+        st.machines[idx].progress = cur_p + step
+        return
+    }
+    st.machines[idx].progress = 0i32
+
+    // Upstream IndustrialWorkingTile invokes work() once plus (proc_mult - 1) times, charging FE per op.
+    let ops: i32 = if prc < 1i32 { 1i32 } else { prc }
+    let op: i32 = 0i32
+    while op < ops {
+        fluid_extractor_work_once(mut st, idx)
+        op += 1i32
     }
 }
 

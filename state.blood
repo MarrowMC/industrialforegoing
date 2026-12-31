@@ -401,7 +401,7 @@ pub struct ExtractionProgress {
     pub pos: BlockCoord
     /// Last observed block hash (resets if broken/replaced externally, matching upstream #1665).
     pub block_hash: u64
-    /// Stage `0..=9`.
+    /// Wear hits `0..=7` (breaks on hit 8; legacy saves up to `9` still decode cleanly).
     pub stage: u8
 }
 
