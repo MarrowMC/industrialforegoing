@@ -1,0 +1,19 @@
+{
+  "type": "industrialforegoing:fluid_extractor",
+  "duration_ticks": 100,
+  "inputs": [
+    {
+      "tag": "minecraft:logs",
+      "count": 1
+    }
+  ],
+  "outputs": [
+    {
+      "fluid": "industrialforegoing:latex",
+      "amount": 1
+    }
+  ],
+  "break_chance_bps": 100,
+  "default_recipe": true,
+  "result_state": "minecraft:air"
+}

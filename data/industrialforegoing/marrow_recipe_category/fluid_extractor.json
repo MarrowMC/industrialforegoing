@@ -1,0 +1,12 @@
+{
+  "id": "industrialforegoing:fluid_extractor",
+  "title_key": "emi.category.industrialforegoing.fluid_extractor",
+  "title": "Fluid Extractor",
+  "icon": "industrialforegoing:fluid_extractor",
+  "workstations": [
+    "industrialforegoing:fluid_extractor"
+  ],
+  "layout": "fluid_processing",
+  "energy_unit": "FE",
+  "sort_order": 20
+}

@@ -1,0 +1,37 @@
+{
+  "type": "industrialforegoing:dissolution_chamber",
+  "duration_ticks": 100,
+  "energy_per_tick": 90,
+  "inputs": [
+    {
+      "tag": "c:glass_panes",
+      "count": 1
+    },
+    {
+      "tag": "c:glass_panes",
+      "count": 1
+    },
+    {
+      "tag": "c:glass_panes",
+      "count": 1
+    },
+    {
+      "tag": "c:glass_panes",
+      "count": 1
+    },
+    {
+      "tag": "c:dyes/light_gray",
+      "count": 1
+    },
+    {
+      "fluid": "industrialforegoing:latex",
+      "amount": 250
+    }
+  ],
+  "outputs": [
+    {
+      "item": "industrialforegoing:light_gray_laser_lens",
+      "count": 1
+    }
+  ]
+}

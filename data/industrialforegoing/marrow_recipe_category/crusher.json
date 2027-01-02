@@ -1,0 +1,12 @@
+{
+  "id": "industrialforegoing:crusher",
+  "title_key": "category.industrialforegoing.crusher",
+  "title": "Stonework Crushing",
+  "icon": "industrialforegoing:material_stonework_factory",
+  "workstations": [
+    "industrialforegoing:material_stonework_factory"
+  ],
+  "layout": "processing",
+  "energy_unit": "FE",
+  "sort_order": 40
+}

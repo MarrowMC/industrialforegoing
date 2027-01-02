@@ -1,0 +1,49 @@
+{
+  "type": "industrialforegoing:dissolution_chamber",
+  "duration_ticks": 400,
+  "energy_per_tick": 90,
+  "inputs": [
+    {
+      "item": "minecraft:tnt",
+      "count": 1
+    },
+    {
+      "item": "minecraft:tnt",
+      "count": 1
+    },
+    {
+      "item": "minecraft:tnt",
+      "count": 1
+    },
+    {
+      "item": "minecraft:tnt",
+      "count": 1
+    },
+    {
+      "item": "industrialforegoing:range_addon_tier_11",
+      "count": 1
+    },
+    {
+      "item": "minecraft:diamond_block",
+      "count": 1
+    },
+    {
+      "item": "minecraft:nether_star",
+      "count": 1
+    },
+    {
+      "item": "minecraft:nether_star",
+      "count": 1
+    },
+    {
+      "fluid": "industrialforegoing:ether_gas",
+      "amount": 2000
+    }
+  ],
+  "outputs": [
+    {
+      "item": "industrialforegoing:infinity_nuke",
+      "count": 1
+    }
+  ]
+}

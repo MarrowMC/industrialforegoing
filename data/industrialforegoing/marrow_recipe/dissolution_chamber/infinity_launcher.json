@@ -1,0 +1,49 @@
+{
+  "type": "industrialforegoing:dissolution_chamber",
+  "duration_ticks": 400,
+  "energy_per_tick": 90,
+  "inputs": [
+    {
+      "item": "minecraft:diamond_block",
+      "count": 1
+    },
+    {
+      "item": "minecraft:bow",
+      "count": 1
+    },
+    {
+      "item": "minecraft:diamond_block",
+      "count": 1
+    },
+    {
+      "item": "industrialforegoing:mob_imprisonment_tool",
+      "count": 1
+    },
+    {
+      "item": "industrialforegoing:range_addon_tier_11",
+      "count": 1
+    },
+    {
+      "tag": "c:gears/gold",
+      "count": 1
+    },
+    {
+      "tag": "c:gears/gold",
+      "count": 1
+    },
+    {
+      "tag": "c:gears/gold",
+      "count": 1
+    },
+    {
+      "fluid": "industrialforegoing:pink_slime",
+      "amount": 2000
+    }
+  ],
+  "outputs": [
+    {
+      "item": "industrialforegoing:infinity_launcher",
+      "count": 1
+    }
+  ]
+}

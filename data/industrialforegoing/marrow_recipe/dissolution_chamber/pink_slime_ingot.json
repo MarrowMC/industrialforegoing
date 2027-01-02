@@ -1,0 +1,33 @@
+{
+  "type": "industrialforegoing:dissolution_chamber",
+  "duration_ticks": 300,
+  "energy_per_tick": 90,
+  "inputs": [
+    {
+      "tag": "c:ingots/iron",
+      "count": 1
+    },
+    {
+      "tag": "c:ingots/iron",
+      "count": 1
+    },
+    {
+      "tag": "c:ingots/gold",
+      "count": 1
+    },
+    {
+      "tag": "c:ingots/gold",
+      "count": 1
+    },
+    {
+      "fluid": "industrialforegoing:pink_slime",
+      "amount": 1000
+    }
+  ],
+  "outputs": [
+    {
+      "item": "industrialforegoing:pink_slime_ingot",
+      "count": 1
+    }
+  ]
+}

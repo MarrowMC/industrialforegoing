@@ -1,0 +1,49 @@
+{
+  "type": "industrialforegoing:dissolution_chamber",
+  "duration_ticks": 300,
+  "energy_per_tick": 90,
+  "inputs": [
+    {
+      "tag": "c:plastics",
+      "count": 1
+    },
+    {
+      "tag": "industrialforegoing:machine_frame/simple",
+      "count": 1
+    },
+    {
+      "tag": "c:plastics",
+      "count": 1
+    },
+    {
+      "item": "minecraft:netherite_scrap",
+      "count": 1
+    },
+    {
+      "item": "minecraft:netherite_scrap",
+      "count": 1
+    },
+    {
+      "tag": "c:ingots/gold",
+      "count": 1
+    },
+    {
+      "tag": "c:gears/diamond",
+      "count": 1
+    },
+    {
+      "tag": "c:ingots/gold",
+      "count": 1
+    },
+    {
+      "fluid": "industrialforegoing:pink_slime",
+      "amount": 500
+    }
+  ],
+  "outputs": [
+    {
+      "item": "industrialforegoing:machine_frame_advanced",
+      "count": 1
+    }
+  ]
+}

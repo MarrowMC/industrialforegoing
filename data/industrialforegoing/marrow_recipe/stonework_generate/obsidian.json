@@ -1,0 +1,26 @@
+{
+  "type": "industrialforegoing:stonework_generate",
+  "duration_ticks": 60,
+  "energy_per_tick": 60,
+  "inputs": [
+    {
+      "fluid": "minecraft:water",
+      "amount": 1000,
+      "catalyst": true
+    },
+    {
+      "fluid": "minecraft:lava",
+      "amount": 1000
+    }
+  ],
+  "outputs": [
+    {
+      "item": "minecraft:obsidian",
+      "count": 1
+    }
+  ],
+  "water_need": 1000,
+  "water_consume": 0,
+  "lava_need": 1000,
+  "lava_consume": 1000
+}

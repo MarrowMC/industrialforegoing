@@ -1,0 +1,35 @@
+{
+  "type": "industrialforegoing:laser_drill_ore",
+  "duration_ticks": 5000,
+  "energy": 100000,
+  "inputs": [
+    {
+      "item": "industrialforegoing:brown_laser_lens",
+      "count": 1,
+      "catalyst": true
+    }
+  ],
+  "outputs": [
+    {
+      "item": "minecraft:ancient_debris",
+      "count": 1
+    }
+  ],
+  "rarity": [
+    {
+      "biome_filter": {
+        "blacklist": [],
+        "whitelist": []
+      },
+      "depth_max": 20,
+      "depth_min": 1,
+      "dimension_filter": {
+        "blacklist": [],
+        "whitelist": [
+          "minecraft:the_nether"
+        ]
+      },
+      "weight": 1
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+{
+  "type": "industrialforegoing:dissolution_chamber",
+  "duration_ticks": 100,
+  "energy_per_tick": 90,
+  "inputs": [
+    {
+      "item": "minecraft:dirt",
+      "count": 1
+    },
+    {
+      "item": "minecraft:dirt",
+      "count": 1
+    },
+    {
+      "item": "minecraft:rotten_flesh",
+      "count": 1
+    },
+    {
+      "item": "minecraft:rotten_flesh",
+      "count": 1
+    },
+    {
+      "tag": "industrialforegoing:machine_frame/pity",
+      "count": 1
+    },
+    {
+      "fluid": "industrialforegoing:meat",
+      "amount": 1000
+    }
+  ],
+  "outputs": [
+    {
+      "item": "industrialforegoing:mechanical_dirt",
+      "count": 1
+    }
+  ]
+}
