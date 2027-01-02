@@ -1,0 +1,35 @@
+{
+  "type": "industrialforegoing:laser_drill_ore",
+  "duration_ticks": 5000,
+  "energy": 100000,
+  "inputs": [
+    {
+      "item": "industrialforegoing:blue_laser_lens",
+      "count": 1,
+      "catalyst": true
+    }
+  ],
+  "outputs": [
+    {
+      "tag": "c:raw_materials/cobalt",
+      "count": 1
+    }
+  ],
+  "rarity": [
+    {
+      "biome_filter": {
+        "blacklist": [],
+        "whitelist": []
+      },
+      "depth_max": 96,
+      "depth_min": 34,
+      "dimension_filter": {
+        "blacklist": [],
+        "whitelist": [
+          "minecraft:the_nether"
+        ]
+      },
+      "weight": 8
+    }
+  ]
+}

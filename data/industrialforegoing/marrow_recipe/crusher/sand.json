@@ -1,0 +1,17 @@
+{
+  "type": "industrialforegoing:crusher",
+  "duration_ticks": 60,
+  "energy_per_tick": 60,
+  "inputs": [
+    {
+      "tag": "c:sands",
+      "count": 1
+    }
+  ],
+  "outputs": [
+    {
+      "tag": "c:silicon",
+      "count": 1
+    }
+  ]
+}

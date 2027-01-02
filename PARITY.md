@@ -30,7 +30,7 @@ The following legacy 1.19/1.20 items are **not** registered in upstream `1.21` o
 | Sound events | 3 | 3 (clean-room MIT/CC0 `.ogg`) | 3 | 0 | 0 |
 | Keybinds | 1 (`open_backpack`) | 1 (unbound default) | 1 | 0 | 0 |
 | Vanilla-type recipes | 101 (83 shaped, 17 shapeless, 1 smelt) | 101 | 101 | 0 | 1 (`manual.json` Patchouli) |
-| Custom IF recipes | 111 (48 diss, 9 fe, 43 ldo, 2 ldf, 6 sw, 3 cr) | 111 (`recipes_data.blood` + `if_recipes/`) | 111 | 0 | 0 |
+| Custom IF recipes | 111 (48 diss, 9 fe, 43 ldo, 2 ldf, 6 sw, 3 cr) | 111 (`recipes_data.blood` + `marrow_recipe/` + 6 `marrow_recipe_category/`) | 111 | 0 | 0 |
 | Recipe advancements | 101 (vanilla-recipe) | 101 | 101 | 0 | 111 (custom serializer) |
 | Block loot tables | 71 | 71 | 71 | 0 | 0 |
 | Locales (valid JSON) | 12 (+1 malformed `uk_ua`) | 12 (`en_us` + 11) | 12 | 0 | 1 (`uk_ua` invalid JSON) |

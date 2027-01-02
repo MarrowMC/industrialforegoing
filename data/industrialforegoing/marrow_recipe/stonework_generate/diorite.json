@@ -1,0 +1,25 @@
+{
+  "type": "industrialforegoing:stonework_generate",
+  "duration_ticks": 60,
+  "energy_per_tick": 60,
+  "inputs": [
+    {
+      "fluid": "minecraft:water",
+      "amount": 200
+    },
+    {
+      "fluid": "minecraft:lava",
+      "amount": 250
+    }
+  ],
+  "outputs": [
+    {
+      "item": "minecraft:diorite",
+      "count": 1
+    }
+  ],
+  "water_need": 200,
+  "water_consume": 200,
+  "lava_need": 250,
+  "lava_consume": 250
+}

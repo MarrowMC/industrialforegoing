@@ -1,0 +1,17 @@
+{
+  "type": "industrialforegoing:dissolution_chamber",
+  "duration_ticks": 5,
+  "energy_per_tick": 90,
+  "inputs": [
+    {
+      "tag": "c:experience",
+      "amount": 250
+    }
+  ],
+  "outputs": [
+    {
+      "item": "minecraft:experience_bottle",
+      "count": 1
+    }
+  ]
+}

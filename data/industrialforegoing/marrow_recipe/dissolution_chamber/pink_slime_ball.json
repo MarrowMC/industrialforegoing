@@ -1,0 +1,25 @@
+{
+  "type": "industrialforegoing:dissolution_chamber",
+  "duration_ticks": 200,
+  "energy_per_tick": 90,
+  "inputs": [
+    {
+      "item": "minecraft:glass_pane",
+      "count": 1
+    },
+    {
+      "fluid": "industrialforegoing:pink_slime",
+      "amount": 300
+    }
+  ],
+  "outputs": [
+    {
+      "item": "industrialforegoing:pink_slime",
+      "count": 1
+    },
+    {
+      "fluid": "minecraft:water",
+      "amount": 150
+    }
+  ]
+}

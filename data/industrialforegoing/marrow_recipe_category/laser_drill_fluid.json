@@ -1,0 +1,13 @@
+{
+  "id": "industrialforegoing:laser_drill_fluid",
+  "title_key": "emi.category.industrialforegoing.laser_drill_fluid",
+  "title": "Fluid Laser Drill",
+  "icon": "industrialforegoing:fluid_laser_base",
+  "workstations": [
+    "industrialforegoing:fluid_laser_base",
+    "industrialforegoing:laser_drill"
+  ],
+  "layout": "fluid_processing",
+  "energy_unit": "FE",
+  "sort_order": 60
+}

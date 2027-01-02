@@ -1,0 +1,12 @@
+{
+  "id": "industrialforegoing:dissolution_chamber",
+  "title_key": "emi.category.industrialforegoing.dissolution_chamber",
+  "title": "Dissolution Chamber",
+  "icon": "industrialforegoing:dissolution_chamber",
+  "workstations": [
+    "industrialforegoing:dissolution_chamber"
+  ],
+  "layout": "fluid_processing",
+  "energy_unit": "FE",
+  "sort_order": 10
+}

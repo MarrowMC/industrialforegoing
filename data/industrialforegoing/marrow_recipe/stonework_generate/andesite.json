@@ -1,0 +1,25 @@
+{
+  "type": "industrialforegoing:stonework_generate",
+  "duration_ticks": 60,
+  "energy_per_tick": 60,
+  "inputs": [
+    {
+      "fluid": "minecraft:water",
+      "amount": 300
+    },
+    {
+      "fluid": "minecraft:lava",
+      "amount": 300
+    }
+  ],
+  "outputs": [
+    {
+      "item": "minecraft:andesite",
+      "count": 1
+    }
+  ],
+  "water_need": 300,
+  "water_consume": 300,
+  "lava_need": 300,
+  "lava_consume": 300
+}

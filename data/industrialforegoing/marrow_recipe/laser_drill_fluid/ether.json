@@ -1,0 +1,40 @@
+{
+  "type": "industrialforegoing:laser_drill_fluid",
+  "duration_ticks": 1000,
+  "energy": 20000,
+  "inputs": [
+    {
+      "item": "industrialforegoing:purple_laser_lens",
+      "count": 1,
+      "catalyst": true
+    }
+  ],
+  "outputs": [
+    {
+      "fluid": "industrialforegoing:ether_gas",
+      "amount": 10
+    }
+  ],
+  "rarity": [
+    {
+      "biome_filter": {
+        "blacklist": [],
+        "whitelist": []
+      },
+      "depth_max": 256,
+      "depth_min": -64,
+      "dimension_filter": {
+        "blacklist": [],
+        "whitelist": []
+      },
+      "weight": 8
+    }
+  ],
+  "entity_data": {
+    "data": {},
+    "display": "",
+    "entity": {
+      "type": "minecraft:wither"
+    }
+  }
+}

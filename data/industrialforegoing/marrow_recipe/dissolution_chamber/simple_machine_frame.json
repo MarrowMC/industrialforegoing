@@ -1,0 +1,49 @@
+{
+  "type": "industrialforegoing:dissolution_chamber",
+  "duration_ticks": 300,
+  "energy_per_tick": 90,
+  "inputs": [
+    {
+      "tag": "c:plastics",
+      "count": 1
+    },
+    {
+      "tag": "industrialforegoing:machine_frame/pity",
+      "count": 1
+    },
+    {
+      "tag": "c:plastics",
+      "count": 1
+    },
+    {
+      "item": "minecraft:nether_brick",
+      "count": 1
+    },
+    {
+      "item": "minecraft:nether_brick",
+      "count": 1
+    },
+    {
+      "tag": "c:ingots/iron",
+      "count": 1
+    },
+    {
+      "tag": "c:gears/gold",
+      "count": 1
+    },
+    {
+      "tag": "c:ingots/iron",
+      "count": 1
+    },
+    {
+      "fluid": "industrialforegoing:latex",
+      "amount": 250
+    }
+  ],
+  "outputs": [
+    {
+      "item": "industrialforegoing:machine_frame_simple",
+      "count": 1
+    }
+  ]
+}

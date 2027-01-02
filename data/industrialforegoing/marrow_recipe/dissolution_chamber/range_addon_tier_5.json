@@ -1,0 +1,49 @@
+{
+  "type": "industrialforegoing:dissolution_chamber",
+  "duration_ticks": 200,
+  "energy_per_tick": 90,
+  "inputs": [
+    {
+      "item": "minecraft:redstone",
+      "count": 1
+    },
+    {
+      "item": "minecraft:redstone",
+      "count": 1
+    },
+    {
+      "item": "minecraft:glass_pane",
+      "count": 1
+    },
+    {
+      "item": "minecraft:glass_pane",
+      "count": 1
+    },
+    {
+      "item": "minecraft:gold_nugget",
+      "count": 1
+    },
+    {
+      "item": "minecraft:gold_nugget",
+      "count": 1
+    },
+    {
+      "item": "minecraft:gold_nugget",
+      "count": 1
+    },
+    {
+      "item": "minecraft:gold_nugget",
+      "count": 1
+    },
+    {
+      "fluid": "industrialforegoing:latex",
+      "amount": 1000
+    }
+  ],
+  "outputs": [
+    {
+      "item": "industrialforegoing:range_addon_tier_5",
+      "count": 1
+    }
+  ]
+}

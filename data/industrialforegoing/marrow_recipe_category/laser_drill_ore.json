@@ -1,0 +1,13 @@
+{
+  "id": "industrialforegoing:laser_drill_ore",
+  "title_key": "emi.category.industrialforegoing.laser_drill_ore",
+  "title": "Ore Laser Drill",
+  "icon": "industrialforegoing:ore_laser_base",
+  "workstations": [
+    "industrialforegoing:ore_laser_base",
+    "industrialforegoing:laser_drill"
+  ],
+  "layout": "processing",
+  "energy_unit": "FE",
+  "sort_order": 50
+}

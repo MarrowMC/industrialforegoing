@@ -24,7 +24,7 @@ Static resources under `assets/industrialforegoing/` and `data/` (block, item,
 and fluid textures and `.mcmeta` animations, block and item models, blockstates,
 12 valid JSON localization files, 101 vanilla-format recipes, 101 matching
 recipe advancements, 111 custom machine recipe definitions under
-`data/industrialforegoing/if_recipes/`, 71 block loot tables, tags, and the
+`data/industrialforegoing/marrow_recipe/`, 71 block loot tables, tags, and the
 `mob_slaughter` damage type) are derived from upstream `src/main/resources/` and
 `src/generated/resources/` at the pinned commit and adapted for standalone
 Minecraft `26.4.1` and Marrow.

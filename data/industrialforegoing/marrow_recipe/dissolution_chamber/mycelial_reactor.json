@@ -1,0 +1,49 @@
+{
+  "type": "industrialforegoing:dissolution_chamber",
+  "duration_ticks": 600,
+  "energy_per_tick": 90,
+  "inputs": [
+    {
+      "tag": "c:plastics",
+      "count": 1
+    },
+    {
+      "tag": "industrialforegoing:machine_frame/supreme",
+      "count": 1
+    },
+    {
+      "tag": "c:plastics",
+      "count": 1
+    },
+    {
+      "item": "minecraft:netherite_ingot",
+      "count": 1
+    },
+    {
+      "item": "minecraft:netherite_ingot",
+      "count": 1
+    },
+    {
+      "tag": "c:gears/diamond",
+      "count": 1
+    },
+    {
+      "item": "minecraft:nether_star",
+      "count": 1
+    },
+    {
+      "tag": "c:gears/diamond",
+      "count": 1
+    },
+    {
+      "fluid": "industrialforegoing:ether_gas",
+      "amount": 500
+    }
+  ],
+  "outputs": [
+    {
+      "item": "industrialforegoing:mycelial_reactor",
+      "count": 1
+    }
+  ]
+}

@@ -1,0 +1,49 @@
+{
+  "type": "industrialforegoing:dissolution_chamber",
+  "duration_ticks": 200,
+  "energy_per_tick": 90,
+  "inputs": [
+    {
+      "item": "minecraft:redstone",
+      "count": 1
+    },
+    {
+      "item": "minecraft:redstone",
+      "count": 1
+    },
+    {
+      "item": "minecraft:glass_pane",
+      "count": 1
+    },
+    {
+      "item": "minecraft:glass_pane",
+      "count": 1
+    },
+    {
+      "tag": "c:gears/diamond",
+      "count": 1
+    },
+    {
+      "tag": "c:gears/diamond",
+      "count": 1
+    },
+    {
+      "item": "minecraft:sugar",
+      "count": 1
+    },
+    {
+      "item": "minecraft:sugar",
+      "count": 1
+    },
+    {
+      "fluid": "industrialforegoing:latex",
+      "amount": 1000
+    }
+  ],
+  "outputs": [
+    {
+      "item": "industrialforegoing:speed_addon_tier_2",
+      "count": 1
+    }
+  ]
+}

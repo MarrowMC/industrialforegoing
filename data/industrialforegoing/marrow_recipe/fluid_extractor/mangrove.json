@@ -1,0 +1,24 @@
+{
+  "type": "industrialforegoing:fluid_extractor",
+  "duration_ticks": 100,
+  "inputs": [
+    {
+      "item": "minecraft:mangrove_log",
+      "count": 1
+    }
+  ],
+  "outputs": [
+    {
+      "fluid": "industrialforegoing:latex",
+      "amount": 4
+    },
+    {
+      "item": "minecraft:stripped_mangrove_log",
+      "count": 1,
+      "chance_bps": 100
+    }
+  ],
+  "break_chance_bps": 100,
+  "default_recipe": false,
+  "result_state": "minecraft:stripped_mangrove_log[axis=y]"
+}
